@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "jarda-brain": {
+      "command": "python",
+      "args": ["-m", "jarda.mcp_server.server"],
+      "env": {
+        "PYTHONPATH": "backend"
+      },
+      "timeout": 30000
+    }
+  },
+  "resources": {
+    "inspector": "file:///C:/Users/ruyma/Documents/Jarda/backend/jarda/mcp_server/app_ui.html"
+  },
+  "tools": [
+    "jarda_query_memory",
+    "jarda_pre_check",
+    "jarda_add_neuron",
+    "jarda_feedback_utility",
+    "jarda_get_status"
+  ]
+}

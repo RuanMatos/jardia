@@ -1,0 +1,1 @@
+"""Testes automatizados da Arquitetura Cognitiva Jarda."""

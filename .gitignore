@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.hnsw
+*.jsonl
+.env
+frontend/node_modules/
+frontend/dist/
+.ruff_cache/

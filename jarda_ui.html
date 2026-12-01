@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jarda — Cognitive Cockpit</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .msg-bubble { max-width: 85%; }
+        .scroll-area { scrollbar-width: thin; scrollbar-color: #cbd5e1 #f1f5f9; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 h-screen flex flex-col overflow-hidden">
+
+    <!-- Header -->
+    <header class="bg-white border-b border-slate-200 px-6 py-4 flex justify-between items-center shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white font-bold">J</div>
+            <div>
+                <h1 class="text-lg font-bold tracking-tight">Jarda</h1>
+                <p class="text-xs text-slate-500">Arquitetura Cognitiva Pessoal • Online</p>
+            </div>
+        </div>
+        <div class="flex items-center gap-4 text-xs text-slate-500 mono">
+            <span id="status-indicator" class="flex items-center gap-1">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                ONLINE
+            </span>
+            <span>•</span>
+            <span id="ollama-status">Verificando Ollama...</span>
+        </div>
+    </header>
+
+    <div class="flex-1 flex overflow-hidden">
+        <!-- Sidebar -->
+        <aside class="w-80 bg-slate-100 border-r border-slate-200 flex flex-col shrink-0">
+            <div class="p-4 border-b border-slate-200">
+                <h2 class="font-semibold text-slate-800">Cognitive Radar</h2>
+                <p class="text-xs text-slate-500 mt-1">Loop pré-requisição (t &lt; t_req)</p>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-4 space-y-4">
+                <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
+                    <div class="flex justify-between items-start mb-2">
+                        <span class="text-xs font-medium text-slate-600">Ω(t)</span>
+                        <span class="text-sm font-mono font-bold text-indigo-600" id="omega-val">0.00</span>
+                    </div>
+                    <div class="w-full bg-slate-200 rounded-full h-2">
+                        <div class="bg-indigo-600 h-2 rounded-full" id="omega-bar" style="width: 0%"></div>
+                    </div>
+                    <div class="flex justify-between text-xs text-slate-500 mt-1">
+                        <span>Risk</span><span id="risk-val">0</span>
+                        <span>Ambiguity</span><span id="amb-val">0</span>
+                        <span>Opportunity</span><span id="opp-val">0</span>
+                        <span>Conflict</span><span id="conf-val">0</span>
+                    </div>
+                </div>
+
+                <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
+                    <h3 class="text-xs font-semibold text-slate-600 mb-2">Pre-Call (C_pre)</h3>
+                    <div id="pre-call-card" class="hidden p-2 bg-amber-50 border border-amber-200 rounded text-sm">
+                        <div class="font-medium text-amber-800 mb-1">Chamada Prévia Detectada</div>
+                        <div class="text-xs text-amber-600" id="pre-call-msg"></div>
+                    </div>
+                    <button id="refresh-metrics" class="w-full py-1.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded border border-indigo-200">
+                        Atualizar Métricas
+                    </button>
+                </div>
+
+                <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
+                    <h3 class="text-xs font-semibold text-slate-600 mb-2">Neurônios em A_t</h3>
+                    <div id="neuron-list" class="text-xs text-slate-500">Carregando...</div>
+                </div>
+
+                <div class="mt-4 p-3 bg-indigo-50 rounded border border-indigo-100">
+                    <h3 class="text-xs font-bold text-indigo-800 mb-2">Ações Rápidas</h3>
+                    <button onclick="sendQuick('O que é o sistema Jarda?')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition">Testar Chat</button>
+                    <button onclick="sendQuick('Explique a arquitetura Neurônio Digital')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition mt-2">Perguntar Arquitetura</button>
+                    <button onclick="sendQuick('Como funciona a Chamada Prévia?')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition mt-2">Perguntar C_pre</button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Chat -->
+        <main class="flex-1 flex flex-col bg-white relative">
+            <div class="flex-1 overflow-y-auto p-6 space-y-4" id="chat-messages">
+                <div class="flex items-start gap-3">
+                    <div class="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center text-indigo-600 text-sm font-bold">J</div>
+                    <div class="bg-slate-100 p-3 rounded-xl rounded-tl-none max-w-[80%]">
+                        <p class="text-sm text-slate-700">Olá! Sou o Jarda, sua arquitetura cognitiva pessoal. Como posso ajudar hoje?</p>
+                        <p class="text-[10px] text-slate-400 mt-1 mono">Roteado localmente • Ω(t) = 0.00</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="border-t border-slate-200 p-4 bg-white">
+                <div class="flex gap-2">
+                    <input type="text" id="chat-input" placeholder="Digite sua mensagem..." 
+                           class="flex-1 px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none text-sm">
+                    <button id="send-btn" class="px-6 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition">
+                        Enviar
+                    </button>
+                </div>
+                <div class="mt-2 flex gap-2 text-xs text-slate-400">
+                    <span>Enter para enviar • Shift+Enter para nova linha</span>
+                    <span id="routing-info" class="mono"></span>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        const API_BASE = 'http://127.0.0.1:8000';
+        const chatInput = document.getElementById('chat-input');
+        const sendBtn = document.getElementById('send-btn');
+        const messagesEl = document.getElementById('chat-messages');
+        const omegaVal = document.getElementById('omega-val');
+        const omegaBar = document.getElementById('omega-bar');
+        const preCallCard = document.getElementById('pre-call-card');
+        const preCallMsg = document.getElementById('pre-call-msg');
+        const routingInfo = document.getElementById('routing-info');
+        const neuronList = document.getElementById('neuron-list');
+
+        async function checkHealth() {
+            try {
+                const res = await fetch(`${API_BASE}/healthz`);
+                const data = await res.json();
+                document.getElementById('ollama-status').textContent = 'Ollama: Conectado';
+            } catch(e) {
+                document.getElementById('ollama-status').textContent = 'Ollama: Erro';
+            }
+        }
+
+        async function fetchMetrics() {
+            try {
+                const res = await fetch(`${API_BASE}/graph`);
+                const data = await res.json();
+                if (data.pre_call) {
+                    omegaVal.textContent = data.pre_call.omega.toFixed(2);
+                    omegaBar.style.width = Math.min(data.pre_call.omega * 100, 100) + '%';
+                    document.getElementById('risk-val').textContent = data.pre_call.risk;
+                    document.getElementById('amb-val').textContent = data.pre_call.ambiguity;
+                    document.getElementById('opp-val').textContent = data.pre_call.opportunity;
+                    document.getElementById('conf-val').textContent = data.pre_call.conflict;
+                    
+                    if (data.pre_call.should_call) {
+                        preCallCard.classList.remove('hidden');
+                        preCallMsg.textContent = data.pre_call.pre_call?.message || 'Chamada prévia ativa';
+                    } else {
+                        preCallCard.classList.add('hidden');
+                    }
+                }
+                if (data.attention_window?.items) {
+                    neuronList.innerHTML = data.attention_window.items.map(n => 
+                        `<div class="flex justify-between mb-1"><span class="truncate">${n.neuron.content.substring(0,40)}</span><span class="text-[10px] text-slate-400">${(n.selection_score*100).toFixed(0)}%</span></div>`
+                    ).join('');
+                }
+            } catch(e) {
+                console.error('Metrics error', e);
+            }
+        }
+
+        async function sendMessage(text) {
+            if (!text.trim()) return;
+            
+            // Add user message
+            addMessage(text, 'user');
+            chatInput.value = '';
+            routingInfo.textContent = 'Processando...';
+
+            // Add loading
+            const loadingId = 'msg-' + Date.now();
+            addLoading(loadingId);
+
+            try {
+                const res = await fetch(`${API_BASE}/api/chat`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        session_id: 'web-ui',
+                        message: text,
+                        role_mode: 'assistant',
+                        bypass_pre_call: false
+                    })
+                });
+                const data = await res.json();
+
+                removeLoading(loadingId);
+                addMessage(data.reply, 'assistant', data);
+
+                // Update metrics
+                if (data.pre_call) {
+                    omegaVal.textContent = data.pre_call.omega.toFixed(2);
+                    omegaBar.style.width = Math.min(data.pre_call.omega * 100, 100) + '%';
+                }
+                if (data.routing) {
+                    routingInfo.textContent = `Roteado: ${data.routing.target} (C(t)=${data.routing.complexity_c.toFixed(2)})`;
+                }
+                fetchMetrics();
+            } catch(e) {
+                removeLoading(loadingId);
+                addMessage('Erro ao comunicar com o servidor Jarda.', 'assistant', {error: true});
+                console.error(e);
+            }
+        }
+
+        function addMessage(text, role, meta = {}) {
+            const div = document.createElement('div');
+            div.className = 'flex items-start gap-3 animate-in fade-in slide-in-from-top-2 duration-200';
+            const isUser = role === 'user';
+            
+            div.innerHTML = `
+                <div class="w-8 h-8 rounded-full ${isUser ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-indigo-600'} flex items-center justify-center text-sm font-bold shrink-0">
+                    ${isUser ? 'U' : 'J'}
+                </div>
+                <div class="${isUser ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-900'} p-3 rounded-xl ${isUser ? 'rounded-tr-none' : 'rounded-tl-none'} max-w-[85%]">
+                    <p class="text-sm whitespace-pre-wrap">${escapeHtml(text)}</p>
+                    ${!isUser && meta.pre_call ? `<p class="text-[10px] text-slate-400 mt-2 mono">Ω(t)=${meta.pre_call.omega.toFixed(2)} • ${meta.pre_call.should_call ? 'Pré-chamada emitida' : 'Sem pré-chamada'}</p>` : ''}
+                    ${!isUser && meta.routing ? `<p class="text-[10px] text-slate-400 mt-1 mono">Roteado para: ${meta.routing.target}</p>` : ''}
+                </div>
+            `;
+            messagesEl.appendChild(div);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        function addLoading(id) {
+            const div = document.createElement('div');
+            div.id = id;
+            div.className = 'flex items-start gap-3';
+            div.innerHTML = `
+                <div class="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-indigo-600 text-sm font-bold shrink-0">J</div>
+                <div class="bg-slate-100 p-3 rounded-xl rounded-tl-none max-w-[80%] flex gap-2">
+                    <div class="w-3 h-3 bg-slate-300 rounded-full animate-pulse"></div>
+                    <div class="w-3 h-3 bg-slate-300 rounded-full animate-pulse" style="animation-delay: 0.15s"></div>
+                    <div class="w-3 h-3 bg-slate-300 rounded-full animate-pulse" style="animation-delay: 0.3s"></div>
+                </div>
+            `;
+            messagesEl.appendChild(div);
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        function removeLoading(id) {
+            const el = document.getElementById(id);
+            if (el) el.remove();
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function sendQuick(text) {
+            chatInput.value = text;
+            sendMessage(text);
+        }
+
+        // Event listeners
+        sendBtn.addEventListener('click', () => sendMessage(chatInput.value));
+        chatInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage(chatInput.value);
+            }
+        });
+
+        document.getElementById('refresh-metrics').addEventListener('click', fetchMetrics);
+
+        // Init
+        checkHealth();
+        setInterval(fetchMetrics, 3000);
+        fetchMetrics();
+    </script>
+</body>
+</html>

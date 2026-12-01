@@ -1,0 +1,16 @@
+{
+  "jarda-cognitive-reminder": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cmd /c echo [Jarda Hook] Lembre-se de rodar .venv\\Scripts\\python.exe -m pytest apos alteracoes cognitivas.",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

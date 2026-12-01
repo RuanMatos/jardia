@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarda"
+version = "0.1.0"
+description = "Arquitetura Cognitiva Pessoal Visão + Data + Neurônio Digital"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "websockets>=12.0",
+    "httpx>=0.27.0",
+    "aiosqlite>=0.20.0",
+    "numpy>=1.26.0",
+    "scipy>=1.12.0",
+    "scikit-learn>=1.4.0",
+    "onnxruntime>=1.18.0",
+    "usearch>=2.12.0",
+    "fastembed>=0.3.0",
+    "google-genai>=1.0.0",
+    "mcp>=1.0.0",
+    "ddgs>=7.0.0",
+    "beautifulsoup4>=4.12.0",
+    "rank-bm25>=0.2.2",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.2.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.4.0",
+]
+steering = [
+    "torch>=2.2.0",
+    "transformers>=4.40.0",
+]
+
+[project.scripts]
+jarda-server = "jarda.main:run"
+jarda-mcp = "jarda.mcp_server.server:main"
+
+[tool.setuptools.packages.find]
+where = ["backend"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["backend"]
