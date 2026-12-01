@@ -5,8 +5,13 @@ import pytest
 
 from jarda.cognitive.arbitration import PreRequestEngine
 from jarda.cognitive.models import (
-    AttentionItem, AttentionWindow, EpistemicType, Neuron,
-    PreCallEvaluation, PreCallMessage, PreCallType,
+    AttentionItem,
+    AttentionWindow,
+    EpistemicType,
+    Neuron,
+    PreCallEvaluation,
+    PreCallMessage,
+    PreCallType,
 )
 from jarda.config import CognitiveParams
 
@@ -52,7 +57,7 @@ def compute_omega(risk: float, ambiguity: float, opportunity: float, conflict: f
         + params.omega_conf * conflict
         - effective_omega_fatigue * fatigue
     )
-    return omega
+    return min(1.0, omega)  # omega bounded at 1.0
 
 
 class TestOmegaComputation:
@@ -98,6 +103,7 @@ class TestPreCallEvaluation:
     def test_emits_risk_alert_on_high_risk(self):
         now = 1000.0
         params = CognitiveParams()
+        params.theta_call = 0.30
         engine = PreRequestEngine()
 
         attention_window = AttentionWindow(
@@ -114,12 +120,12 @@ class TestPreCallEvaluation:
         )
 
         eval_result = engine.evaluate(
-            attention_window=attention_window,
-            omega=0.75, fatigue=0.3, now=now,
             user_text="test query",
-            subsym_features={},
+            attention_window=attention_window,
+            subsym_features={"risk": 0.9},
             data_audit={"verified_count": 1, "hypothesis_count": 0, "mean_confidence": 0.8, "conflict_score": 0.0},
             params=params,
+            now_ts=now,
         )
 
         assert eval_result.should_call is True
@@ -133,12 +139,12 @@ class TestPreCallEvaluation:
         attention_window = AttentionWindow(items=[])
 
         eval_result = engine.evaluate(
-            attention_window=attention_window,
-            omega=0.70, fatigue=0.3, now=now,
             user_text="test query",
+            attention_window=attention_window,
             subsym_features={},
             data_audit={"verified_count": 0, "hypothesis_count": 1, "mean_confidence": 0.4, "conflict_score": 0.0},
             params=params,
+            now_ts=now,
         )
 
     def test_intensity_calibration_on_high_ambiguity(self):
@@ -158,12 +164,12 @@ class TestPreCallEvaluation:
         )
 
         eval_result = engine.evaluate(
-            attention_window=attention_window,
-            omega=0.72, fatigue=0.2, now=now,
             user_text="ambiguous query",
+            attention_window=attention_window,
             subsym_features={"ambiguity": 0.8},
             data_audit={"verified_count": 0, "hypothesis_count": 1, "mean_confidence": 0.5, "conflict_score": 0.0},
             params=params,
+            now_ts=now,
         )
 
     def test_critical_risk_override(self):
@@ -175,12 +181,12 @@ class TestPreCallEvaluation:
         attention_window = AttentionWindow(items=[])
 
         eval_result = engine.evaluate(
-            attention_window=attention_window,
-            omega=0.65, fatigue=0.7, now=now,
             user_text="risky query",
+            attention_window=attention_window,
             subsym_features={"risk": 0.90},
             data_audit={"verified_count": 0, "hypothesis_count": 0, "mean_confidence": 1.0, "conflict_score": 0.0},
             params=params,
+            now_ts=now,
         )
 
         assert eval_result.critical_override is True

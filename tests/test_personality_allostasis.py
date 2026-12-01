@@ -2,6 +2,7 @@
 
 import pytest
 
+from jarda.cognitive.models import AttentionWindow
 from jarda.cognitive.personality import PersonalityEngine, AllostaticState, CognitiveReappraisal
 from jarda.config import CognitiveParams
 
@@ -15,7 +16,7 @@ class TestAllostasis:
             user_text="hello",
             hostility_in=0.0,
             data_audit={},
-            attention_window=None,
+            attention_window=AttentionWindow(items=[]),
             params=params,
         )
 
@@ -27,8 +28,8 @@ class TestAllostasis:
         params = CognitiveParams()
         engine = PersonalityEngine()
 
-        state1, _ = engine.regulate_turn("hello", 0.0, {}, None, params)
-        state2, _ = engine.regulate_turn("hello", 0.8, {}, None, params)
+        state1, _ = engine.regulate_turn("hello", 0.0, {}, AttentionWindow(items=[]), params)
+        state2, _ = engine.regulate_turn("hello", 0.8, {}, AttentionWindow(items=[]), params)
 
         assert state2.calm < state1.calm
 
@@ -36,8 +37,8 @@ class TestAllostasis:
         params = CognitiveParams()
         engine = PersonalityEngine()
 
-        state1, _ = engine.regulate_turn("hello", 0.0, {}, None, params)
-        state2, _ = engine.regulate_turn("hello", 0.8, {}, None, params)
+        state1, _ = engine.regulate_turn("hello", 0.0, {}, AttentionWindow(items=[]), params)
+        state2, _ = engine.regulate_turn("hello", 0.8, {}, AttentionWindow(items=[]), params)
 
         assert state2.rigor > state1.rigor
 
@@ -45,8 +46,8 @@ class TestAllostasis:
         params = CognitiveParams()
         engine = PersonalityEngine()
 
-        state1, _ = engine.regulate_turn("hello", 0.0, {}, None, params)
-        state2, _ = engine.regulate_turn("hello", 0.8, {}, None, params)
+        state1, _ = engine.regulate_turn("hello", 0.0, {}, AttentionWindow(items=[]), params)
+        state2, _ = engine.regulate_turn("hello", 0.8, {}, AttentionWindow(items=[]), params)
 
         assert state2.t_gen < state1.t_gen
 
@@ -118,7 +119,7 @@ class TestConstructiveValenceFilter:
         engine = PersonalityEngine()
 
         event = EpisodicEvent(
-            content="Temperature: 25°C", hostility_score=0.2
+            content="Temperature: 25°C", role="user", hostility_score=0.2
         )
         keep, sanitized = engine.filter_for_constructive_consolidation(event)
 
@@ -132,7 +133,7 @@ class TestConstructiveValenceFilter:
         engine = PersonalityEngine()
 
         event = EpisodicEvent(
-            content="idiota!", hostility_score=0.9
+            content="idiota!", role="user", hostility_score=0.9
         )
         keep, sanitized = engine.filter_for_constructive_consolidation(event)
 

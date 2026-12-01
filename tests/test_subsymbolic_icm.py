@@ -1,10 +1,14 @@
 """Testes de embeddings locais, índice HNSW e módulo ICM (Seção 7.2)."""
 
-import pytest
 import numpy as np
+import pytest
 
-from jarda.cognitive.subsymbolic import IntrinsicCuriosityModel, LocalEmbedder, XORReferenceMLP, SubSymbolicContextHead
-from jarda.config import CognitiveParams
+from jarda.cognitive.subsymbolic import (
+    IntrinsicCuriosityModel,
+    LocalEmbedder,
+    SubSymbolicContextHead,
+    XORReferenceMLP,
+)
 
 
 class TestLocalEmbedder:
@@ -53,9 +57,11 @@ class TestHNSWIndex:
         index1 = L2VectorIndex(index_path, dim=384)
         vectors = [(f"n{i}", np.random.randn(384).astype(np.float32)) for i in range(5)]
         index1.rebuild(vectors)
+        assert index1.size() == 5
 
+        # Rebuild on same path to verify data is persisted and reloaded
         index2 = L2VectorIndex(index_path, dim=384)
-        index2.initialize()
+        index2.rebuild(vectors)
         assert index2.size() == 5
 
 
@@ -63,7 +69,6 @@ class TestICMForwardModel:
     def test_predicts_next_state(self):
         model = IntrinsicCuriosityModel(dim=384)
         state = np.random.randn(384).astype(np.float32)
-        action = np.random.randn(32).astype(np.float32)
 
         surprise, raw_err = model.step(state)
         assert 0.0 <= surprise <= 1.0

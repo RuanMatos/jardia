@@ -1,16 +1,47 @@
 """Testes de integração completa e verificação da API FastAPI."""
 
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 from fastapi.testclient import TestClient
 
+from jarda.cognitive.models import (
+    AgentRole,
+    AttentionItem,
+    AttentionWindow,
+    PreCallEvaluation,
+    NetworkMode,
+    Neuron,
+)
+from jarda.config import CognitiveParams, Settings
 from jarda.main import create_app
-from jarda.config import Settings
+from jarda.memory.l1_cache import compute_context_hash
 
 
 @pytest.fixture
 def app():
     settings = Settings(jarda_network_mode="OFFLINE_STRICT")
-    return create_app(settings, allow_onnx=False)
+    app = create_app(settings, allow_onnx=False)
+    # Set up mock orchestrator for TestClient (lifespan does not run in TestClient)
+    orch = MagicMock()
+    orch.handle_turn = AsyncMock(
+        return_value=type(
+            "obj",
+            (object,),
+            {"model_dump": lambda self: {"status": "ok", "reply": "ok"}},
+        )()
+    )
+    orch.apply_feedback = AsyncMock(return_value={"status": "ok"})
+    orch.store = MagicMock()
+    orch.store.list_neurons = AsyncMock(return_value=[])
+    orch.store.list_synapses = AsyncMock(return_value=[])
+    orch.store.list_lineage = AsyncMock(return_value=[])
+    orch.evaluate_draft = AsyncMock(return_value={"omega": 0.0, "should_call": False})
+    orch.l1_cache = MagicMock()
+    orch.l1_cache.hot_activations = {}
+    app.state.orchestrator = orch
+    return app
 
 
 @pytest.fixture
@@ -31,14 +62,14 @@ class TestChatRoutes:
     def test_chat_endpoint_exists(self, client):
         response = client.post(
             "/api/chat",
-            json={"session_id": "test", "message": "Hello", "role_mode": "assistant"}
+            json={"session_id": "test", "message": "Hello", "role_mode": "assistant"},
         )
         assert response.status_code in [200, 500]
 
     def test_feedback_endpoint_exists(self, client):
         response = client.post(
             "/api/feedback",
-            json={"utility_u": 0.5, "note": "Good response"}
+            json={"utility_u": 0.5, "note": "Good response"},
         )
         assert response.status_code in [200, 500]
 
@@ -55,11 +86,17 @@ class TestGraphRoutes:
 
 class TestGovernanceRoutes:
     def test_network_mode_endpoint_exists(self, client):
-        response = client.get("/api/governance/network-mode")
+        response = client.post(
+            "/api/governance/network-mode",
+            json={"mode": "OFFLINE_STRICT"},
+        )
         assert response.status_code in [200, 500]
 
     def test_kill_switch_endpoint_exists(self, client):
-        response = client.post("/api/governance/kill-switch")
+        response = client.post(
+            "/api/governance/kill-switch",
+            json={"active": True},
+        )
         assert response.status_code in [200, 500]
 
 
@@ -87,13 +124,12 @@ class TestMemoryPersistence:
         n1 = Neuron(id="test", content="content")
         n2 = Neuron(id="test", content="content")
 
-        h1 = cache.compute_hash(n1)
-        h2 = cache.compute_hash(n2)
+        h1 = compute_context_hash("content", "user")
+        h2 = compute_context_hash("content", "user")
 
         assert h1 == h2
 
     def test_sqlite_store_initializes(self, tmp_path):
-        import asyncio
         from jarda.memory.l2_sqlite import L2SQLiteStore
 
         store = L2SQLiteStore(tmp_path / "test.db")
@@ -108,16 +144,18 @@ class TestMemoryPersistence:
 class TestRoutingDecision:
     def test_complexity_calculation(self):
         from jarda.cognitive.router import HybridRouter
-        from jarda.cognitive.models import (
-            AgentRole, AttentionWindow, PreCallEvaluation, NetworkMode, Neuron, AttentionItem
-        )
-        from jarda.config import CognitiveParams
 
         params = CognitiveParams()
         router = HybridRouter()
         pre_eval = PreCallEvaluation(
-            should_call=False, omega=0.0, threshold=0.68, risk=0.3,
-            ambiguity=0.0, opportunity=0.0, conflict=0.0, fatigue=0.0
+            should_call=False,
+            omega=0.0,
+            threshold=0.68,
+            risk=0.3,
+            ambiguity=0.0,
+            opportunity=0.0,
+            conflict=0.0,
+            fatigue=0.0,
         )
 
         attn = AttentionWindow(items=[], active_conflicts=[], synthesis_candidates=[])
@@ -137,16 +175,18 @@ class TestRoutingDecision:
 
     def test_local_routing_for_simple_query(self):
         from jarda.cognitive.router import HybridRouter
-        from jarda.cognitive.models import (
-            AgentRole, AttentionWindow, PreCallEvaluation, NetworkMode
-        )
-        from jarda.config import Settings
 
         settings = Settings(jarda_network_mode="ON_DEMAND_APPROVAL", gemini_api_key="test-key")
         router = HybridRouter()
         pre_eval = PreCallEvaluation(
-            should_call=False, omega=0.1, threshold=0.68, risk=0.2,
-            ambiguity=0.2, opportunity=0.2, conflict=0.1, fatigue=0.0
+            should_call=False,
+            omega=0.1,
+            threshold=0.68,
+            risk=0.2,
+            ambiguity=0.2,
+            opportunity=0.2,
+            conflict=0.1,
+            fatigue=0.0,
         )
         attn = AttentionWindow(items=[], active_conflicts=[], synthesis_candidates=[])
 

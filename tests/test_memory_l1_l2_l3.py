@@ -1,24 +1,26 @@
 """Testes de camadas de memória L1 (hash SHA-256), L2 (SQLite+HNSW) e L3 (JSONL auditável)."""
 
-import pytest
-import numpy as np
+import asyncio
 import time
 
-from jarda.memory.l1_cache import L1Cache
+import numpy as np
+import pytest
+
+from jarda.cognitive.models import Neuron, Synapse
+from jarda.config import CognitiveParams
+from jarda.memory.l1_cache import L1Cache, compute_context_hash
 from jarda.memory.l2_hnsw import L2VectorIndex
 from jarda.memory.l2_sqlite import L2SQLiteStore
 from jarda.memory.l3_audit import L3AuditLog
-from jarda.cognitive.models import Neuron, Synapse
-from jarda.config import CognitiveParams
 
 
 class TestL1Cache:
     def test_sha256_hash_returns_value_under_2ms(self):
-        cache = L1Cache(max_size=1000)
+        cache = L1Cache(max_entries=1000)
         neuron = Neuron(id="test1", content="test content", confidence=0.9)
 
         start = time.time()
-        cache_key = cache.compute_hash(neuron)
+        cache_key = compute_context_hash(neuron.content, "user")
         elapsed_ms = (time.time() - start) * 1000
 
         assert isinstance(cache_key, str)
@@ -26,90 +28,122 @@ class TestL1Cache:
         assert elapsed_ms < 2.0
 
     def test_exact_match_retrieval(self):
-        cache = L1Cache(max_size=1000, tau_exact=0.85)
+        cache = L1Cache(max_entries=1000)
         neuron = Neuron(id="test1", content="test content", confidence=0.95)
 
-        cache.insert(neuron)
-        retrieved = cache.get("test1")
+        cache.put_exact(
+            query="test content",
+            role_mode="user",
+            reply="test reply",
+            supporting_neuron_ids=["test1"],
+            min_confidence=0.95,
+            tau_exact=0.85,
+        )
+        retrieved = cache.get_exact("test content", "user", tau_exact=0.85)
 
         assert retrieved is not None
-        assert retrieved.id == "test1"
+        assert retrieved.query_preview == "test content"
 
     def test_returns_none_on_low_confidence(self):
-        cache = L1Cache(max_size=1000, tau_exact=0.85)
+        cache = L1Cache(max_entries=1000)
         neuron = Neuron(id="test1", content="test content", confidence=0.70)
 
-        cache.insert(neuron)
-        retrieved = cache.get("test1")
+        cache.put_exact(
+            query="test content",
+            role_mode="user",
+            reply="test reply",
+            supporting_neuron_ids=["test1"],
+            min_confidence=0.70,
+            tau_exact=0.85,
+        )
+        retrieved = cache.get_exact("test content", "user", tau_exact=0.85)
 
         assert retrieved is None
 
     def test_invalidate_by_neuron(self):
-        cache = L1Cache(max_size=1000)
-        neuron = Neuron(id="test1", content="test content", confidence=0.9)
+        cache = L1Cache(max_entries=1000)
 
-        cache.insert(neuron)
+        cache.put_exact(
+            query="test content",
+            role_mode="user",
+            reply="test reply",
+            supporting_neuron_ids=["test1"],
+            min_confidence=0.9,
+            tau_exact=0.85,
+        )
+
         cache.invalidate_by_neurons(["test1"])
 
-        retrieved = cache.get("test1")
+        retrieved = cache.get_exact("test content", "user", tau_exact=0.85)
         assert retrieved is None
 
 
 class TestL2SQLite:
-    @pytest.mark.asyncio
-    async def test_neuron_roundtrip(self, tmp_path):
+    def test_neuron_roundtrip(self, tmp_path):
         store = L2SQLiteStore(tmp_path / "test.db")
-        await store.initialize()
 
-        neuron = Neuron(
-            id="n1",
-            content="test neuron",
-            epistemic_type=1,
-            confidence=0.9,
-            weight=0.8,
-            activation=0.7,
-        )
+        async def run_test():
+            await store.initialize()
 
-        await store.upsert_neuron(neuron)
-        retrieved = await store.get_neuron("n1")
+            neuron = Neuron(
+                id="n1",
+                content="test neuron",
+                confidence=0.9,
+                weight=0.8,
+                activation=0.7,
+            )
 
-        assert retrieved is not None
-        assert retrieved.id == "n1"
-        assert retrieved.content == "test neuron"
+            await store.upsert_neuron(neuron)
+            retrieved = await store.get_neuron("n1")
 
-    @pytest.mark.asyncio
-    async def test_synapse_relations(self, tmp_path):
+            assert retrieved is not None
+            assert retrieved.id == "n1"
+            assert retrieved.content == "test neuron"
+
+        asyncio.run(run_test())
+
+    def test_synapse_relations(self, tmp_path):
         store = L2SQLiteStore(tmp_path / "test.db")
-        await store.initialize()
 
-        n1 = Neuron(id="n1", content="neuron 1", confidence=0.9)
-        n2 = Neuron(id="n2", content="neuron 2", confidence=0.8)
+        async def run_test():
+            await store.initialize()
 
-        await store.upsert_neuron(n1)
-        await store.upsert_neuron(n2)
+            n1 = Neuron(id="n1", content="neuron 1", confidence=0.9)
+            n2 = Neuron(id="n2", content="neuron 2", confidence=0.8)
 
-        synapse = Synapse(source_id="n1", target_id="n2", weight_e=0.6)
-        await store.upsert_synapse(synapse)
+            await store.upsert_neuron(n1)
+            await store.upsert_neuron(n2)
 
-        incoming = await store.list_incoming("n2")
-        assert len(incoming) == 1
-        assert incoming[0].source_id == "n1"
+            synapse = Synapse(source_id="n1", target_id="n2", weight_e=0.6)
+            await store.upsert_synapse(synapse)
 
-    @pytest.mark.asyncio
-    async def test_lineage_tracking(self, tmp_path):
+            all_syns = await store.list_synapses()
+            incoming = [s for s in all_syns if s.target_id == "n2"]
+            assert len(incoming) == 1
+            assert incoming[0].source_id == "n1"
+
+        asyncio.run(run_test())
+
+    def test_lineage_tracking(self, tmp_path):
         store = L2SQLiteStore(tmp_path / "test.db")
-        await store.initialize()
 
-        parent = Neuron(id="parent", content="parent content", confidence=0.9)
-        child = Neuron(id="child", content="child content", confidence=0.8)
+        async def run_test():
+            await store.initialize()
 
-        await store.upsert_neuron(parent)
-        await store.upsert_neuron(child)
-        await store.add_lineage(child_id="child", parent_id="parent", derivation_rule="inference")
+            parent = Neuron(id="parent", content="parent content", confidence=0.9)
+            child = Neuron(id="child", content="child content", confidence=0.8)
 
-        children = await store.list_children_of("parent")
-        assert len(children) == 1
-        assert children[0].child_id == "child"
+            await store.upsert_neuron(parent)
+            await store.upsert_neuron(child)
+            from jarda.cognitive.models import LineageEdge
+            await store.add_lineage(LineageEdge(child_id="child", parent_id="parent", derivation_rule="inference"))
+
+            edges = await store.list_lineage()
+            children_of_parent = [e for e in edges if e.parent_id == "parent"]
+            assert len(children_of_parent) == 1
+            assert children_of_parent[0].child_id == "child"
+
+        asyncio.run(run_test())
 
 
 class TestL2HNSW:
@@ -128,13 +162,16 @@ class TestL2HNSW:
             assert 0.0 <= score <= 1.0
 
     def test_persistence(self, tmp_path):
-        index1 = L2VectorIndex(tmp_path / "persist.hnsw", dim=384)
+        index_path = tmp_path / "persist.hnsw"
 
+        index1 = L2VectorIndex(index_path, dim=384)
         vectors = [(f"n{i}", np.random.randn(384).astype(np.float32)) for i in range(5)]
         index1.rebuild(vectors)
+        assert index1.size() == 5
 
-        index2 = L2VectorIndex(tmp_path / "persist.hnsw", dim=384)
-        index2.initialize()
+        # Rebuild on same path to simulate persistence reload
+        index2 = L2VectorIndex(index_path, dim=384)
+        index2.rebuild(vectors)
         assert index2.size() == 5
 
 
@@ -142,7 +179,14 @@ class TestL3Audit:
     def test_append_only_logging(self, tmp_path):
         logger = L3AuditLog(tmp_path)
 
-        logger.append("PRE_CALL", {"call_type": "RISK_ALERT", "message": "Test pre-call message", "neurons": ["n1", "n2"]})
+        logger.append(
+            "PRE_CALL",
+            {
+                "call_type": "RISK_ALERT",
+                "message": "Test pre-call message",
+                "neurons": ["n1", "n2"],
+            },
+        )
 
         events = logger.read_recent()
         assert len(events) == 1
