@@ -136,7 +136,7 @@
 
         async function fetchMetrics() {
             try {
-                const res = await fetch(`${API_BASE}/graph`);
+                const res = await fetch(`${API_BASE}/api/graph`);
                 const data = await res.json();
                 if (data.pre_call) {
                     omegaVal.textContent = data.pre_call.omega.toFixed(2);
