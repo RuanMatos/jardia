@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     embedding_dim: int = 384
 
     # Governança e caminhos
-    jarda_network_mode: str = "OFFLINE_STRICT"
+    jarda_network_mode: str = "ON_DEMAND_APPROVAL"
     jarda_workspace_allowlist: str = "c:/Users/ruyma/Documents/Jarda"
     jarda_data_dir: str = "c:/Users/ruyma/Documents/Jarda/data"
     jarda_mcp_config: str = "c:/Users/ruyma/Documents/Jarda/jarda_mcp_config.json"

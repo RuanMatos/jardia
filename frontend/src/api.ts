@@ -1,4 +1,4 @@
-import type { AgentRole, ChatResponse, EpistemicType, GovernanceStatus, LineageEdge, NetworkMode, Neuron, Synapse } from './types';
+import type { AgentRole, AttentionWindow, ChatResponse, EpistemicType, GovernanceStatus, LineageEdge, NetworkMode, Neuron, Synapse } from './types';
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
@@ -34,6 +34,8 @@ export const jardaApi = {
       synapses: Synapse[];
       lineage: LineageEdge[];
       hot_activations: Record<string, number>;
+      attention_window?: AttentionWindow;
+      network_mode?: NetworkMode;
     }>('/api/graph'),
   addNeuron: (payload: { content: string; epistemic_type: EpistemicType; confidence: number; parent_ids?: string[] }) =>
     apiJson<Neuron>('/api/neurons', { method: 'POST', body: JSON.stringify(payload) }),

@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/chatprerequestview.tsx","./src/components/personalitystatebar.tsx"],"version":"5.9.3"}
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/components/chatprerequestview.tsx","./src/components/cognitiveradar.tsx","./src/components/personalitystatebar.tsx","./src/components/precallbanner.tsx","./src/components/websearchpanel.tsx"],"version":"5.9.3"}

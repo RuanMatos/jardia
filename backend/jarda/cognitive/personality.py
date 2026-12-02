@@ -161,10 +161,6 @@ class PersonalityEngine:
                 + reappraisal.functional_intent
                 + " — recomendo avaliar os fatos confirmados antes de executar."
             )
-        if reappraisal.anti_sycophancy_triggered and low.startswith(("com certeza absoluta", "você tem toda razão")):
-            warnings.append("Sinalizador anti-bajulação ativado: adicionada ressalva epistêmica de Data.")
-            draft_reply = (
-                "Ressalva epistêmica (Data): antes de concordar integralmente, há regras ou fatos verificados em A_t "
-                "que exigem conferência.\n\n" + draft_reply
-            )
+        # Removido bloqueio de "com certeza absoluta" / "você tem toda razão" — são opiniões válidas
+        # Anti-sycophancy agora só age via _detect_anti_sycophancy na reavaliação prévia
         return draft_reply, warnings

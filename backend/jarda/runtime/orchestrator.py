@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -111,7 +112,37 @@ class JardaOrchestrator:
             if not existing:
                 await self._seed_starter_graph()
 
+        # Start periodic batch consolidation (every 30 minutes)
+        self._consolidation_task = asyncio.create_task(self._periodic_consolidation())
+
+    async def _periodic_consolidation(self) -> None:
+        """Roda consolidação batch periódica (Episódico -> Semântico) a cada 30 min."""
+        try:
+            while True:
+                await asyncio.sleep(1800)  # 30 minutes
+                if not self.governance.kill_switch_active:
+                    try:
+                        result = await self.lifelong.run_batch_consolidation(
+                            store=self.store,
+                            vector_index=self.vector_index,
+                            l1_cache=self.l1_cache,
+                            personality=self.personality,
+                            embedder=self.embedder,
+                            params=self.params,
+                        )
+                        self.audit_log.append("periodic_consolidation", result)
+                    except Exception as e:
+                        self.audit_log.append("periodic_consolidation_error", {"error": str(e)})
+        except asyncio.CancelledError:
+            pass
+
     async def close(self) -> None:
+        if hasattr(self, '_consolidation_task'):
+            self._consolidation_task.cancel()
+            try:
+                await self._consolidation_task
+            except asyncio.CancelledError:
+                pass
         self.vector_index.persist()
         await self.store.close()
 
@@ -484,19 +515,31 @@ class JardaOrchestrator:
         # 4. Execução de ferramentas conforme papel ativo (Programador / Pesquisador / Autônomo)
         tool_events: List[Dict[str, Any]] = []
         pending_approvals: List[PendingApproval] = []
+        
+        # Build active learning queue for all roles (used for autonomous web search trigger)
+        all_neurons = await self.store.list_neurons(include_invalidated=False)
+        all_synapses = await self.store.list_synapses()
+        al_queue = self.lifelong.build_active_learning_queue(all_neurons, all_synapses, limit=5)
+        
+        # Auto-trigger web search for high-priority active learning items when network allows
+        web_search_triggered = False
+        if (self.governance.network_mode != NetworkMode.OFFLINE_STRICT and al_queue):
+            top_item = al_queue[0]
+            if top_item.get("priority", 0) >= 0.6:
+                # High priority gap detected - trigger web search
+                web_res = await self.web_tools.search(top_item.get("suggested_query", user_text), max_results=3)
+                tool_events.append({"tool": "web_tools.search", "trigger": "active_learning", "item": top_item, "result": web_res})
+                web_search_triggered = True
+        
         if role_mode == AgentRole.PROGRAMMER:
             files = self.programmer.list_files(".", max_entries=30)
             tool_events.append({"tool": "programmer.list_files", "count": len(files), "sample": files[:12]})
         elif role_mode == AgentRole.RESEARCHER:
-            web_res = await self.web_tools.search(user_text, max_results=3)
-            tool_events.append({"tool": "web_tools.search", "result": web_res})
+            if not web_search_triggered:
+                web_res = await self.web_tools.search(user_text, max_results=3)
+                tool_events.append({"tool": "web_tools.search", "result": web_res})
         elif role_mode == AgentRole.AUTONOMOUS:
             servers = self.mcp_hub.list_servers()
-            al_queue = self.lifelong.build_active_learning_queue(
-                await self.store.list_neurons(include_invalidated=False),
-                await self.store.list_synapses(),
-                limit=3,
-            )
             tool_events.append({"tool": "autonomous.context", "mcp_servers": servers, "active_learning_top": al_queue})
 
         pending_approvals.extend(self.governance.list_pending())

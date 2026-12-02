@@ -71,6 +71,9 @@ export interface PreCallEvaluation {
   conflict: number;
   fatigue: number;
   critical_override: boolean;
+  tau_risk?: number;
+  tau_amb?: number;
+  tau_opp?: number;
   pre_call: PreCallMessage | null;
 }
 

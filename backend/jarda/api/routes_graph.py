@@ -41,11 +41,14 @@ async def get_graph(request: Request):
     neurons = await orch.store.list_neurons(include_invalidated=True)
     synapses = await orch.store.list_synapses()
     lineage = await orch.store.list_lineage()
+    # Compute attention window for current context
+    _, _, window, _ = await orch._compute_context_window("", persist_activations=False)
     return {
         "neurons": [n.model_dump() for n in neurons],
         "synapses": [s.model_dump() for s in synapses],
         "lineage": [e.model_dump() for e in lineage],
         "hot_activations": orch.l1_cache.hot_activations,
+        "attention_window": window.model_dump(),
     }
 
 

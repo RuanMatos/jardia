@@ -38,6 +38,14 @@ def app():
     orch.store.list_synapses = AsyncMock(return_value=[])
     orch.store.list_lineage = AsyncMock(return_value=[])
     orch.evaluate_draft = AsyncMock(return_value={"omega": 0.0, "should_call": False})
+    orch._compute_context_window = AsyncMock(
+        return_value=(
+            None,  # query_vec
+            {},    # sim_map
+            type("AttentionWindow", (), {"model_dump": lambda self: {"items": [], "active_conflicts": [], "synthesis_candidates": []}})(),
+            {},    # data_audit
+        )
+    )
     orch.l1_cache = MagicMock()
     orch.l1_cache.hot_activations = {}
     app.state.orchestrator = orch

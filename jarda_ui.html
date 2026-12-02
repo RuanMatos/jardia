@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Jarda — Cognitive Cockpit</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tailwindcss/postcss@4.0.0/dist/index.css">
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
         body { font-family: 'Inter', sans-serif; }
@@ -31,6 +31,8 @@
             </span>
             <span>•</span>
             <span id="ollama-status">Verificando Ollama...</span>
+            <span>•</span>
+            <span id="network-mode">OFFLINE_STRICT</span>
         </div>
     </header>
 
@@ -39,7 +41,7 @@
         <aside class="w-80 bg-slate-100 border-r border-slate-200 flex flex-col shrink-0">
             <div class="p-4 border-b border-slate-200">
                 <h2 class="font-semibold text-slate-800">Cognitive Radar</h2>
-                <p class="text-xs text-slate-500 mt-1">Loop pré-requisição (t &lt; t_req)</p>
+                <p class="text-xs text-slate-500 mt-1">Loop pré-requisição (t < t_req)</p>
             </div>
 
             <div class="flex-1 overflow-y-auto p-4 space-y-4">
@@ -64,6 +66,7 @@
                     <div id="pre-call-card" class="hidden p-2 bg-amber-50 border border-amber-200 rounded text-sm">
                         <div class="font-medium text-amber-800 mb-1">Chamada Prévia Detectada</div>
                         <div class="text-xs text-amber-600" id="pre-call-msg"></div>
+                        <div class="flex gap-2 mt-2" id="pre-call-options"></div>
                     </div>
                     <button id="refresh-metrics" class="w-full py-1.5 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded border border-indigo-200">
                         Atualizar Métricas
@@ -72,7 +75,8 @@
 
                 <div class="bg-white p-3 rounded-lg border border-slate-200 shadow-sm">
                     <h3 class="text-xs font-semibold text-slate-600 mb-2">Neurônios em A_t</h3>
-                    <div id="neuron-list" class="text-xs text-slate-500">Carregando...</div>
+                    <div id="neuron-list" class="text-xs text-slate-500">Conectando ao backend...</div>
+                    <div id="connection-error" class="hidden mt-2 p-2 bg-red-50 border border-red-200 rounded text-xs text-red-700"></div>
                 </div>
 
                 <div class="mt-4 p-3 bg-indigo-50 rounded border border-indigo-100">
@@ -80,6 +84,7 @@
                     <button onclick="sendQuick('O que é o sistema Jarda?')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition">Testar Chat</button>
                     <button onclick="sendQuick('Explique a arquitetura Neurônio Digital')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition mt-2">Perguntar Arquitetura</button>
                     <button onclick="sendQuick('Como funciona a Chamada Prévia?')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition mt-2">Perguntar C_pre</button>
+                    <button onclick="sendQuick('Busque informações sobre redes neurais')" class="w-full py-2 text-left text-sm bg-white border border-slate-200 rounded hover:bg-slate-50 transition mt-2">Testar Busca Web</button>
                 </div>
             </div>
         </aside>
@@ -107,6 +112,7 @@
                 <div class="mt-2 flex gap-2 text-xs text-slate-400">
                     <span>Enter para enviar • Shift+Enter para nova linha</span>
                     <span id="routing-info" class="mono"></span>
+                    <span id="pre-call-badge" class="hidden px-2 py-0.5 bg-amber-100 text-amber-800 rounded text-[10px] mono">Pré-chamada ativa</span>
                 </div>
             </div>
         </main>
@@ -114,6 +120,7 @@
 
     <script>
         const API_BASE = 'http://127.0.0.1:8000';
+        const WS_BASE = 'ws://127.0.0.1:8000';
         const chatInput = document.getElementById('chat-input');
         const sendBtn = document.getElementById('send-btn');
         const messagesEl = document.getElementById('chat-messages');
@@ -121,23 +128,40 @@
         const omegaBar = document.getElementById('omega-bar');
         const preCallCard = document.getElementById('pre-call-card');
         const preCallMsg = document.getElementById('pre-call-msg');
+        const preCallOptions = document.getElementById('pre-call-options');
+        const preCallBadge = document.getElementById('pre-call-badge');
         const routingInfo = document.getElementById('routing-info');
         const neuronList = document.getElementById('neuron-list');
+        const connectionError = document.getElementById('connection-error');
+        const networkModeEl = document.getElementById('network-mode');
+
+        let ws = null;
+        let wsReconnectTimeout = null;
 
         async function checkHealth() {
             try {
                 const res = await fetch(`${API_BASE}/healthz`);
                 const data = await res.json();
                 document.getElementById('ollama-status').textContent = 'Ollama: Conectado';
+                connectionError.classList.add('hidden');
             } catch(e) {
                 document.getElementById('ollama-status').textContent = 'Ollama: Erro';
+                connectionError.textContent = 'Backend indisponível em ' + API_BASE;
+                connectionError.classList.remove('hidden');
             }
         }
 
         async function fetchMetrics() {
             try {
-                const res = await fetch(`${API_BASE}/graph`);
+                const res = await fetch(`${API_BASE}/api/graph`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
+                
+                // Update network mode
+                if (data.network_mode) {
+                    networkModeEl.textContent = data.network_mode;
+                }
+
                 if (data.pre_call) {
                     omegaVal.textContent = data.pre_call.omega.toFixed(2);
                     omegaBar.style.width = Math.min(data.pre_call.omega * 100, 100) + '%';
@@ -149,29 +173,103 @@
                     if (data.pre_call.should_call) {
                         preCallCard.classList.remove('hidden');
                         preCallMsg.textContent = data.pre_call.pre_call?.message || 'Chamada prévia ativa';
+                        preCallBadge.classList.remove('hidden');
+                        // Render options
+                        if (data.pre_call.pre_call?.options) {
+                            preCallOptions.innerHTML = data.pre_call.pre_call.options.map(opt => 
+                                `<button class="px-2 py-1 bg-white border border-amber-300 rounded text-xs text-amber-800 hover:bg-amber-50">${opt}</button>`
+                            ).join('');
+                        }
                     } else {
                         preCallCard.classList.add('hidden');
+                        preCallBadge.classList.add('hidden');
                     }
+                } else {
+                    preCallCard.classList.add('hidden');
+                    preCallBadge.classList.add('hidden');
                 }
+
                 if (data.attention_window?.items) {
                     neuronList.innerHTML = data.attention_window.items.map(n => 
-                        `<div class="flex justify-between mb-1"><span class="truncate">${n.neuron.content.substring(0,40)}</span><span class="text-[10px] text-slate-400">${(n.selection_score*100).toFixed(0)}%</span></div>`
+                        `<div class="flex justify-between mb-1"><span class="truncate" title="${escapeHtml(n.neuron.content)}">${escapeHtml(n.neuron.content.substring(0,50))}</span><span class="text-[10px] text-slate-400">${(n.selection_score*100).toFixed(0)}%</span></div>`
                     ).join('');
+                    connectionError.classList.add('hidden');
+                } else {
+                    neuronList.innerHTML = '<span class="text-slate-400">Nenhum neurônio ativo em A_t</span>';
                 }
             } catch(e) {
                 console.error('Metrics error', e);
+                connectionError.textContent = 'Erro ao carregar métricas: ' + e.message;
+                connectionError.classList.remove('hidden');
+                neuronList.innerHTML = '<span class="text-red-500">Erro de conexão</span>';
+            }
+        }
+
+        // WebSocket for real-time pre-request evaluation (t < t_req)
+        function connectPreRequestWS() {
+            try {
+                ws = new WebSocket(`${WS_BASE}/ws/pre-request`);
+                
+                ws.onopen = () => {
+                    console.log('Pre-request WS connected');
+                    clearTimeout(wsReconnectTimeout);
+                };
+                
+                ws.onmessage = (event) => {
+                    try {
+                        const data = JSON.parse(event.data);
+                        updatePreCallUI(data);
+                    } catch(e) {
+                        console.error('WS parse error', e);
+                    }
+                };
+                
+                ws.onclose = () => {
+                    console.log('Pre-request WS closed, reconnecting...');
+                    wsReconnectTimeout = setTimeout(connectPreRequestWS, 2000);
+                };
+                
+                ws.onerror = (err) => {
+                    console.error('WS error', err);
+                };
+            } catch(e) {
+                console.error('WS connection failed', e);
+                wsReconnectTimeout = setTimeout(connectPreRequestWS, 2000);
+            }
+        }
+
+        function updatePreCallUI(data) {
+            if (data.should_call) {
+                preCallBadge.classList.remove('hidden');
+                preCallBadge.textContent = `Pré-chamada: ${data.pre_call?.call_type || 'ativa'} (Ω=${data.omega?.toFixed(2)})`;
+            } else {
+                preCallBadge.classList.add('hidden');
+            }
+            
+            if (data.omega !== undefined) {
+                omegaVal.textContent = data.omega.toFixed(2);
+                omegaBar.style.width = Math.min(data.omega * 100, 100) + '%';
+            }
+            if (data.risk !== undefined) document.getElementById('risk-val').textContent = data.risk;
+            if (data.ambiguity !== undefined) document.getElementById('amb-val').textContent = data.ambiguity;
+            if (data.opportunity !== undefined) document.getElementById('opp-val').textContent = data.opportunity;
+            if (data.conflict !== undefined) document.getElementById('conf-val').textContent = data.conflict;
+        }
+
+        function sendDraftToWS(draft) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({draft, role_mode: 'assistant'}));
             }
         }
 
         async function sendMessage(text) {
             if (!text.trim()) return;
             
-            // Add user message
             addMessage(text, 'user');
             chatInput.value = '';
             routingInfo.textContent = 'Processando...';
+            preCallBadge.classList.add('hidden');
 
-            // Add loading
             const loadingId = 'msg-' + Date.now();
             addLoading(loadingId);
 
@@ -186,12 +284,17 @@
                         bypass_pre_call: false
                     })
                 });
+                
+                if (!res.ok) {
+                    const errText = await res.text();
+                    throw new Error(`HTTP ${res.status}: ${errText}`);
+                }
+                
                 const data = await res.json();
-
                 removeLoading(loadingId);
                 addMessage(data.reply, 'assistant', data);
 
-                // Update metrics
+                // Update metrics from response
                 if (data.pre_call) {
                     omegaVal.textContent = data.pre_call.omega.toFixed(2);
                     omegaBar.style.width = Math.min(data.pre_call.omega * 100, 100) + '%';
@@ -202,7 +305,7 @@
                 fetchMetrics();
             } catch(e) {
                 removeLoading(loadingId);
-                addMessage('Erro ao comunicar com o servidor Jarda.', 'assistant', {error: true});
+                addMessage('Erro ao comunicar com o servidor Jarda: ' + e.message, 'assistant', {error: true});
                 console.error(e);
             }
         }
@@ -220,6 +323,7 @@
                     <p class="text-sm whitespace-pre-wrap">${escapeHtml(text)}</p>
                     ${!isUser && meta.pre_call ? `<p class="text-[10px] text-slate-400 mt-2 mono">Ω(t)=${meta.pre_call.omega.toFixed(2)} • ${meta.pre_call.should_call ? 'Pré-chamada emitida' : 'Sem pré-chamada'}</p>` : ''}
                     ${!isUser && meta.routing ? `<p class="text-[10px] text-slate-400 mt-1 mono">Roteado para: ${meta.routing.target}</p>` : ''}
+                    ${meta.error ? `<p class="text-[10px] text-red-500 mt-1">Erro: ${escapeHtml(meta.error)}</p>` : ''}
                 </div>
             `;
             messagesEl.appendChild(div);
@@ -258,6 +362,15 @@
             sendMessage(text);
         }
 
+        // Debounced draft sending for pre-request evaluation
+        let draftDebounceTimer = null;
+        chatInput.addEventListener('input', () => {
+            clearTimeout(draftDebounceTimer);
+            draftDebounceTimer = setTimeout(() => {
+                sendDraftToWS(chatInput.value);
+            }, 300);
+        });
+
         // Event listeners
         sendBtn.addEventListener('click', () => sendMessage(chatInput.value));
         chatInput.addEventListener('keypress', (e) => {
@@ -271,6 +384,7 @@
 
         // Init
         checkHealth();
+        connectPreRequestWS();
         setInterval(fetchMetrics, 3000);
         fetchMetrics();
     </script>
