@@ -84,6 +84,13 @@ class CognitiveParams(BaseModel):
     eta_icm: float = 1.0
     boredom_threshold: float = 0.08
 
+    # Autonomia (Seção 12) - Loop de raciocínio autônomo
+    autonomous_enabled: bool = True
+    autonomous_cycle_interval: float = 60.0
+    autonomous_max_actions_per_cycle: int = 3
+    autonomous_min_priority_threshold: float = 0.5
+    autonomous_web_search_auto_approve: bool = True
+
     # Seção 11 - Alostase e personalidade
     big_five: BigFiveProfile = Field(default_factory=BigFiveProfile)
     t_base: float = 0.65

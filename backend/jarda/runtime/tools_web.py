@@ -28,11 +28,11 @@ class WebResearchToolset:
         self.governance = governance
         self.audit_log = audit_log
 
-    async def search(self, query: str, max_results: int = 5, approved_override: bool = False) -> Dict[str, Any]:
+    async def search(self, query: str, max_results: int = 5, approved_override: bool = False, autonomous_context: bool = False) -> Dict[str, Any]:
         if self.governance.check_anti_loop(f"web_search:{query.lower().strip()}"):
             return {"ok": False, "blocked": True, "reason": "Trava Anti-Loop: consulta web repetida recentemente."}
 
-        allowed, reason, needs_approval = self.governance.check_web_access(query)
+        allowed, reason, needs_approval = self.governance.check_web_access(query, context="autonomous" if autonomous_context else "user")
         if not allowed and not (approved_override and needs_approval):
             if needs_approval:
                 approval = self.governance.queue_approval(
@@ -78,15 +78,16 @@ class WebResearchToolset:
                 "network_mode": self.governance.network_mode.value,
                 "urls": [i["url"] for i in sanitized_items],
                 "injection_warnings": warnings,
+                "autonomous_context": autonomous_context,
             },
         )
         return {"ok": True, "items": sanitized_items, "warnings": warnings}
 
-    async def fetch_url(self, url: str, approved_override: bool = False) -> Dict[str, Any]:
+    async def fetch_url(self, url: str, approved_override: bool = False, autonomous_context: bool = False) -> Dict[str, Any]:
         if self.governance.check_anti_loop(f"web_fetch:{url}"):
             return {"ok": False, "blocked": True, "reason": "Trava Anti-Loop: URL consultada repetidamente."}
 
-        allowed, reason, needs_approval = self.governance.check_web_access(url)
+        allowed, reason, needs_approval = self.governance.check_web_access(url, context="autonomous" if autonomous_context else "user")
         if not allowed and not (approved_override and needs_approval):
             if needs_approval:
                 approval = self.governance.queue_approval(
@@ -109,7 +110,7 @@ class WebResearchToolset:
             envelope, warnings = self.governance.sanitize_external_text(url, text)
             self.audit_log.append(
                 "web_fetch",
-                {"url": url, "network_mode": self.governance.network_mode.value, "injection_warnings": warnings},
+                {"url": url, "network_mode": self.governance.network_mode.value, "injection_warnings": warnings, "autonomous_context": autonomous_context},
             )
             return {"ok": True, "url": url, "untrusted_content": envelope, "warnings": warnings}
         except Exception as exc:

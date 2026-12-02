@@ -87,4 +87,74 @@ export const jardaApi = {
 
   runLabSuite: () => apiJson<Record<string, unknown>>('/api/lab/run-suite', { method: 'POST' }),
   getLabResults: () => apiJson<Record<string, unknown>>('/api/lab/results'),
+
+  // Autonomia
+  getAutonomyStatus: () => apiJson<{
+    running: boolean;
+    enabled: boolean;
+    cycle_interval: number;
+    max_actions_per_cycle: number;
+    min_priority_threshold: number;
+    web_search_auto_approve: boolean;
+    recent_activity_count: number;
+    last_activity: {
+      timestamp: number;
+      cycle_action: number;
+      action: string;
+      query?: string;
+      neuron_id?: string;
+      result: string;
+      created_neurons?: string[];
+      items_found?: number;
+    } | null;
+  }>('/api/autonomy/status'),
+  startAutonomy: (enabled: boolean) => apiJson<{
+    started: boolean;
+    stopped: boolean;
+    status: {
+      running: boolean;
+      enabled: boolean;
+      cycle_interval: number;
+      max_actions_per_cycle: number;
+      min_priority_threshold: number;
+      web_search_auto_approve: boolean;
+      recent_activity_count: number;
+      last_activity: any;
+    };
+  }>('/api/autonomy/start', { method: 'POST', body: JSON.stringify({ enabled }) }),
+  stopAutonomy: () => apiJson<{
+    stopped: boolean;
+    status: {
+      running: boolean;
+      enabled: boolean;
+      cycle_interval: number;
+      max_actions_per_cycle: number;
+      min_priority_threshold: number;
+      web_search_auto_approve: boolean;
+      recent_activity_count: number;
+      last_activity: any;
+    };
+  }>('/api/autonomy/stop', { method: 'POST' }),
+  getAutonomyActivity: (limit: number = 50) => apiJson<{
+    activity: Array<{
+      timestamp: number;
+      cycle_action: number;
+      action: string;
+      query?: string;
+      neuron_id?: string;
+      result: string;
+      created_neurons?: string[];
+      items_found?: number;
+    }>;
+  }>(`/api/autonomy/activity?limit=${limit}`),
+  setAutonomyGoal: (payload: { goal: string; priority: number }) =>
+    apiJson<{ goal_set: boolean; neuron_id: string; goal: string }>('/api/autonomy/goal', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  autonomyFeedback: (payload: { action_timestamp: number; utility: number; note?: string }) =>
+    apiJson<{ feedback_applied: boolean; updated_neurons: number; neuron_ids: string[] }>('/api/autonomy/feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

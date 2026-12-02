@@ -43,8 +43,13 @@ class GovernanceManager:
         self.allowed_domains = {d.lower().strip() for d in allowed if d.strip()}
         self.blocked_domains = {d.lower().strip() for d in blocked if d.strip()}
 
-    def check_web_access(self, url_or_query: str) -> Tuple[bool, str, bool]:
-        """Retorna (permitido_agora, motivo, precisa_aprovacao_sob_demanda)."""
+    def check_web_access(self, url_or_query: str, context: str = "user") -> Tuple[bool, str, bool]:
+        """Retorna (permitido_agora, motivo, precisa_aprovacao_sob_demanda).
+        
+        Args:
+            url_or_query: URL ou termo de busca
+            context: "user" | "autonomous" | "researcher" - contexto da requisição
+        """
         if self.kill_switch_active:
             return False, "Kill Switch global ativo: tráfego externo bloqueado.", False
 
@@ -57,6 +62,10 @@ class GovernanceManager:
                 return False, f"Domínio '{host}' está na lista de bloqueio.", False
             if self.allowed_domains and not any(host == a or host.endswith(f".{a}") for a in self.allowed_domains):
                 return False, f"Domínio '{host}' não consta na lista de domínios permitidos.", False
+
+        # Contexto autônomo em modo ASSISTED_CONTINUOUS: auto-aprova
+        if context == "autonomous" and self.network_mode == NetworkMode.ASSISTED_CONTINUOUS:
+            return True, "Autônomo autorizado em modo contínuo.", False
 
         if self.network_mode == NetworkMode.ON_DEMAND_APPROVAL:
             return False, "Modo ON_DEMAND_APPROVAL: autorização prévia necessária antes da consulta externa.", True

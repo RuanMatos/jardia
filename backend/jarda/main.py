@@ -14,6 +14,7 @@ from jarda.api.routes_chat import router as chat_router
 from jarda.api.routes_governance import router as gov_router
 from jarda.api.routes_graph import router as graph_router
 from jarda.api.routes_lab import router as lab_router
+from jarda.api.routes_autonomy import router as autonomy_router
 from jarda.config import Settings
 from jarda.runtime.orchestrator import JardaOrchestrator
 
@@ -48,6 +49,7 @@ def create_app(settings: Settings | None = None, allow_onnx: bool = True) -> Fas
     app.include_router(graph_router)
     app.include_router(gov_router)
     app.include_router(lab_router)
+    app.include_router(autonomy_router)
 
     @app.get("/healthz")
     async def healthz():

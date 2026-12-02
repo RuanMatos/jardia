@@ -98,6 +98,12 @@ class JardaOrchestrator:
         self._session_history: Dict[str, List[Dict[str, str]]] = {}
         self._turn_neurons: Dict[str, List[str]] = {}
         self._last_feature_vec: Optional[List[float]] = None
+        self._autonomous_task: Optional[asyncio.Task] = None
+        self._autonomous_running: bool = False
+        self._autonomous_activity_log: List[Dict[str, Any]] = []
+        self._autonomous_goals: List[Dict[str, Any]] = []
+        self._autonomous_goal_progress: Dict[str, Dict[str, Any]] = {}
+        self._autonomous_episodic_replay_counter: int = 0
 
     async def initialize(self, seed_if_empty: bool = True) -> None:
         await self.store.initialize()
@@ -114,6 +120,10 @@ class JardaOrchestrator:
 
         # Start periodic batch consolidation (every 30 minutes)
         self._consolidation_task = asyncio.create_task(self._periodic_consolidation())
+
+        # Start autonomous reasoning loop if enabled
+        if self.params.autonomous_enabled:
+            self.start_autonomous_loop()
 
     async def _periodic_consolidation(self) -> None:
         """Roda consolidação batch periódica (Episódico -> Semântico) a cada 30 min."""
@@ -137,6 +147,14 @@ class JardaOrchestrator:
             pass
 
     async def close(self) -> None:
+        # Para loop autônomo se estiver rodando
+        self.stop_autonomous_loop()
+        if self._autonomous_task:
+            try:
+                await self._autonomous_task
+            except asyncio.CancelledError:
+                pass
+
         if hasattr(self, '_consolidation_task'):
             self._consolidation_task.cancel()
             try:
@@ -274,6 +292,501 @@ class JardaOrchestrator:
             LineageEdge(child_id="n_hyp_cache", parent_id="n_fact_hw", derivation_rule="hardware_synthesis", created_at=now)
         )
         self.vector_index.persist()
+
+    # ==================== MÉTODOS DE AUTONOMIA AVANÇADA ====================
+
+    async def autonomous_recall(self, goal: str, k: int = 10) -> AttentionWindow:
+        """Recupera memórias relevantes para um objetivo autônomo."""
+        _, _, window, _ = await self._compute_context_window(goal, persist_activations=False)
+        window.items = window.items[:k]
+        return window
+
+    async def autonomous_synthesize(self, topic: str) -> List[Neuron]:
+        """Gera hipóteses bissociativas a partir de memórias sobre um tópico."""
+        window = await self.autonomous_recall(topic, k=15)
+        if len(window.items) < 2:
+            return []
+
+        emb_rows = dict(await self.store.get_all_embeddings())
+
+        def _pair_sim(id_a: str, id_b: str) -> float:
+            va = emb_rows.get(id_a)
+            vb = emb_rows.get(id_b)
+            if va is None or vb is None:
+                return 0.5
+            return float(max(0.0, min(1.0, float(np.dot(va, vb)))))
+
+        candidates = synthesize_bissociations(window, _pair_sim, self.params)
+        created: List[Neuron] = []
+        now = time.time()
+
+        for cand in candidates[:3]:
+            parent_a = await self.store.get_neuron(str(cand["parent_a_id"]))
+            parent_b = await self.store.get_neuron(str(cand["parent_b_id"]))
+            if not parent_a or not parent_b:
+                continue
+
+            eps_new = round(self.params.rho_synth * min(parent_a.confidence, parent_b.confidence), 6)
+            hyp_neuron = Neuron(
+                content=str(cand["proposed_content"]),
+                epistemic_type=EpistemicType.HIPOTESE,
+                confidence=eps_new,
+                relevance=0.55,
+                weight=0.45,
+                activation=0.35,
+                decay_rate=DEFAULT_DECAY_BY_TYPE[EpistemicType.HIPOTESE],
+                source_type="autonomous_synthesis",
+                source_ref=f"{parent_a.id}+{parent_b.id}",
+                generator_model="autonomous",
+                created_at=now,
+            )
+            vec_h = self.embedder.embed(hyp_neuron.content)
+            await self.store.upsert_neuron(hyp_neuron, vec_h)
+            self.vector_index.upsert(hyp_neuron.id, vec_h)
+            await self.store.add_lineage(LineageEdge(child_id=hyp_neuron.id, parent_id=parent_a.id, derivation_rule="autonomous_bissociation"))
+            await self.store.add_lineage(LineageEdge(child_id=hyp_neuron.id, parent_id=parent_b.id, derivation_rule="autonomous_bissociation"))
+            created.append(hyp_neuron)
+
+        self.vector_index.persist()
+        return created
+
+    async def store_autonomous_finding(
+        self,
+        content: str,
+        source: str,
+        confidence: float = 0.6,
+        epistemic_type: EpistemicType = EpistemicType.HIPOTESE,
+    ) -> Neuron:
+        """Persiste descoberta do ciclo autônomo como neurônio."""
+        now = time.time()
+        neuron = Neuron(
+            content=content,
+            epistemic_type=epistemic_type,
+            confidence=round(max(0.0, min(1.0, confidence)), 4),
+            relevance=0.6,
+            weight=0.5,
+            activation=0.4,
+            decay_rate=DEFAULT_DECAY_BY_TYPE[epistemic_type],
+            source_type="autonomous_finding",
+            source_ref=source,
+            generator_model="autonomous",
+            created_at=now,
+        )
+        vec = self.embedder.embed(neuron.content)
+        await self.store.upsert_neuron(neuron, vec)
+        self.vector_index.upsert(neuron.id, vec)
+        self.vector_index.persist()
+        self.audit_log.append("autonomous_finding_stored", {"neuron_id": neuron.id, "source": source, "confidence": neuron.confidence, "type": epistemic_type.value})
+        return neuron
+
+    async def _process_web_result_structured(self, query: str, witem: Dict[str, Any], source_neuron_id: str) -> List[str]:
+        """Processa resultado web de forma estruturada: extrai fatos, regras, preferências."""
+        created_ids = []
+
+        # Tenta extrair conteúdo estruturado do excerpt
+        excerpt = witem.get("untrusted_excerpt", "")
+        title = witem.get("title", "")
+        url = witem.get("url", "")
+
+        # Heurística simples: se contém palavras de regra/fato, classifica apropriado
+        low_content = f"{title} {excerpt}".lower()
+        is_rule = any(kw in low_content for kw in ["regra", "policy", "não deve", "must not", "proibido", "obrigatório", "required"])
+        is_fact = any(kw in low_content for kw in ["dados", "estatística", "pesquisa mostra", "estudo", "confirmado", "verificado", "fato"])
+        is_pref = any(kw in low_content for kw in ["prefiro", "recomendo", "melhor prática", "best practice", "sugestão"])
+
+        if is_rule:
+            epi_type = EpistemicType.REGRA
+            conf = 0.7
+        elif is_fact:
+            epi_type = EpistemicType.FATO
+            conf = 0.75
+        elif is_pref:
+            epi_type = EpistemicType.PREFERENCIA
+            conf = 0.65
+        else:
+            epi_type = EpistemicType.HIPOTESE
+            conf = 0.55
+
+        # Cria neurônio principal com conteúdo estruturado
+        neuron = await self.store_autonomous_finding(
+            content=f"[Web:{epi_type.value}] {title}: {excerpt[:300]}",
+            source=f"web_search:{query}",
+            confidence=conf,
+            epistemic_type=epi_type,
+        )
+        created_ids.append(neuron.id)
+
+        # Sinapse do neurônio gatilho
+        await self.store.upsert_synapse(Synapse(
+            source_id=source_neuron_id,
+            target_id=neuron.id,
+            weight_e=0.65,
+            updated_at=time.time(),
+        ))
+
+        # Se URL disponível e prioridade alta, faz fetch profundo
+        if url and conf >= 0.7:
+            try:
+                fetch_res = await self.web_tools.fetch_url(url, autonomous_context=True)
+                if fetch_res.get("ok"):
+                    deep_content = fetch_res.get("untrusted_content", "")
+                    if len(deep_content) > 500:
+                        # Extrai sentenças-chave (heurística simples)
+                        sentences = [s.strip() for s in deep_content.split(".") if len(s.strip()) > 50]
+                        key_sentences = sentences[:3]
+                        for i, sent in enumerate(key_sentences):
+                            detail_neuron = await self.store_autonomous_finding(
+                                content=f"[WebDetail:{epi_type.value}] {sent[:200]}",
+                                source=f"web_fetch:{url}#{i}",
+                                confidence=conf * 0.9,
+                                epistemic_type=epi_type,
+                            )
+                            created_ids.append(detail_neuron.id)
+                            await self.store.upsert_synapse(Synapse(
+                                source_id=neuron.id,
+                                target_id=detail_neuron.id,
+                                weight_e=0.7,
+                                updated_at=time.time(),
+                            ))
+            except Exception:
+                pass  # Falha silenciosa no fetch profundo
+
+        return created_ids
+
+    async def _execute_autonomous_action(self, item: Dict[str, Any], context_window: AttentionWindow) -> Dict[str, Any]:
+        """Executa uma ação autônoma com contexto de memória."""
+        query = item.get("suggested_query", "")
+        neuron_id = item.get("neuron_id", "")
+        priority = item.get("priority", 0.0)
+        epi_type = item.get("epistemic_type", "HIPOTESE")
+
+        # Determina tipo de ação baseado no tipo epistêmico e prioridade
+        action_plan = self._plan_autonomous_action(item, context_window, priority)
+
+        results = {"actions": [], "created_neurons": [], "goal_progress": {}}
+
+        for step in action_plan:
+            if step["tool"] == "web_search":
+                web_res = await self.web_tools.search(step["query"], max_results=step.get("max_results", 3), autonomous_context=True)
+                if web_res.get("ok") and web_res.get("items"):
+                    for witem in web_res["items"][:step.get("max_results", 3)]:
+                        created = await self._process_web_result_structured(step["query"], witem, neuron_id)
+                        results["created_neurons"].extend(created)
+                    results["actions"].append({
+                        "tool": "web_search",
+                        "query": step["query"],
+                        "result": "success",
+                        "items_found": len(web_res["items"]),
+                    })
+                else:
+                    results["actions"].append({"tool": "web_search", "query": step["query"], "result": web_res.get("reason", "blocked")})
+
+            elif step["tool"] == "web_fetch":
+                fetch_res = await self.web_tools.fetch_url(step["url"], autonomous_context=True)
+                if fetch_res.get("ok"):
+                    neuron = await self.store_autonomous_finding(
+                        content=f"[WebFetch] {fetch_res['url']}: {fetch_res['untrusted_content'][:300]}",
+                        source=f"web_fetch:{step['url']}",
+                        confidence=0.6,
+                        epistemic_type=EpistemicType.HIPOTESE,
+                    )
+                    results["created_neurons"].append(neuron.id)
+                    await self.store.upsert_synapse(Synapse(source_id=neuron_id, target_id=neuron.id, weight_e=0.6))
+                    results["actions"].append({"tool": "web_fetch", "url": step["url"], "result": "success"})
+                else:
+                    results["actions"].append({"tool": "web_fetch", "url": step["url"], "result": fetch_res.get("reason", "failed")})
+
+            elif step["tool"] == "synthesize":
+                synthesized = await self.autonomous_synthesize(step["topic"])
+                results["created_neurons"].extend([n.id for n in synthesized])
+                results["actions"].append({
+                    "tool": "synthesize",
+                    "topic": step["topic"],
+                    "result": "success" if synthesized else "no_candidates",
+                    "created": len(synthesized),
+                })
+
+            elif step["tool"] == "programmer":
+                if hasattr(self, "programmer"):
+                    try:
+                        if step["action"] == "list_files":
+                            files = self.programmer.list_files(step.get("path", "."), max_entries=20)
+                            neuron = await self.store_autonomous_finding(
+                                content=f"[Codebase] Arquivos em {step.get('path', '.')}: {', '.join(files[:15])}",
+                                source="autonomous_code_exploration",
+                                confidence=0.8,
+                                epistemic_type=EpistemicType.FATO,
+                            )
+                            results["created_neurons"].append(neuron.id)
+                            results["actions"].append({"tool": "programmer", "action": "list_files", "result": "success", "count": len(files)})
+                    except Exception as e:
+                        results["actions"].append({"tool": "programmer", "action": step["action"], "result": f"error: {e}"})
+
+            elif step["tool"] == "episodic_replay":
+                recent_eps = await self.store.list_episodic_events(limit=step.get("limit", 5))
+                if recent_eps:
+                    for ep in recent_eps:
+                        neuron = await self.store_autonomous_finding(
+                            content=f"[Episódio Replay] {ep.content[:200]} (surprise={ep.surprise_s:.2f}, hostility={ep.hostility_score:.2f})",
+                            source="autonomous_episodic_replay",
+                            confidence=0.6,
+                            epistemic_type=EpistemicType.EPISODIO,
+                        )
+                        results["created_neurons"].append(neuron.id)
+                    results["actions"].append({"tool": "episodic_replay", "result": "success", "replayed": len(recent_eps)})
+
+        return results
+
+    def _plan_autonomous_action(self, item: Dict[str, Any], context_window: AttentionWindow, priority: float) -> List[Dict[str, Any]]:
+        """Planeja sequência de ações para um item (tool chaining)."""
+        query = item.get("suggested_query", "")
+        epi_type = item.get("epistemic_type", "HIPOTESE")
+        plan = []
+
+        # Sempre começa com recall de contexto
+        plan.append({"tool": "recall", "query": query})
+
+        # Decide ações baseado no tipo epistêmico
+        if epi_type in ("HIPOTESE", "EPISODIO") and priority >= self.params.autonomous_min_priority_threshold:
+            # Hipóteses/episódios -> busca web para validar
+            plan.append({"tool": "web_search", "query": query, "max_results": 3})
+            plan.append({"tool": "synthesize", "topic": query})
+
+        elif epi_type == "REGRA" and priority >= 0.6:
+            # Regras -> busca para confirmar/expandir
+            plan.append({"tool": "web_search", "query": f"confirmar regra: {query}", "max_results": 2})
+
+        elif epi_type == "FATO" and priority >= 0.7:
+            # Fatos -> busca para verificar/atualizar
+            plan.append({"tool": "web_search", "query": f"atualização fato: {query}", "max_results": 2})
+
+        # Se query sugere código/programação, usa ferramentas de programador
+        code_keywords = ["código", "code", "função", "function", "classe", "class", "api", "endpoint", "banco", "database", "migração", "refator"]
+        if any(kw in query.lower() for kw in code_keywords):
+            plan.append({"tool": "programmer", "action": "list_files", "path": "."})
+
+        # Limita plano a max_actions_per_cycle
+        return plan[:self.params.autonomous_max_actions_per_cycle]
+
+    async def _replay_episodic_memory(self) -> Dict[str, Any]:
+        """Replay de memória episódica para aprendizado contínuo."""
+        self._autonomous_episodic_replay_counter += 1
+        if self._autonomous_episodic_replay_counter % 5 != 0:  # A cada 5 ciclos
+            return {"replayed": 0}
+
+        recent_eps = await self.store.list_episodic_events(limit=10)
+        if not recent_eps:
+            return {"replayed": 0}
+
+        created = 0
+        for ep in recent_eps:
+            # Só reconsolida episódios com alta surpresa ou hostilidade
+            if ep.surprise_s > 0.6 or ep.hostility_score > 0.5:
+                neuron = await self.store_autonomous_finding(
+                    content=f"[Replay Consolidado] {ep.content[:200]}",
+                    source="autonomous_episodic_replay",
+                    confidence=0.7,
+                    epistemic_type=EpistemicType.EPISODIO,
+                )
+                created += 1
+
+        return {"replayed": len(recent_eps), "consolidated": created}
+
+    async def _pursue_active_goals(self) -> Dict[str, Any]:
+        """Persegue metas ativas definidas pelo usuário."""
+        if not self._autonomous_goals:
+            return {"pursued": 0}
+
+        results = {"pursued": 0, "progress": {}}
+
+        for goal in self._autonomous_goals[:3]:  # Máx 3 metas por ciclo
+            goal_id = goal.get("neuron_id", "")
+            goal_text = goal.get("goal", "")
+
+            if not goal_text:
+                continue
+
+            # Recall de contexto para a meta
+            context = await self.autonomous_recall(goal_text, k=15)
+
+            # Verifica progresso: há neurônios recentes relacionados?
+            related_recent = [n for n in context.items if goal_text.lower() in n.neuron.content.lower()]
+
+            # Se pouco progresso, dispara busca/síntese
+            if len(related_recent) < 3:
+                web_res = await self.web_tools.search(goal_text, max_results=3, autonomous_context=True)
+                if web_res.get("ok") and web_res.get("items"):
+                    for witem in web_res["items"][:2]:
+                        neuron = await self.store_autonomous_finding(
+                            content=f"[Meta:{goal_text[:50]}] {witem['title']}: {witem['untrusted_excerpt'][:200]}",
+                            source=f"goal_pursuit:{goal_text}",
+                            confidence=0.65,
+                            epistemic_type=EpistemicType.HIPOTESE,
+                        )
+                        await self.store.upsert_synapse(Synapse(source_id=goal_id, target_id=neuron.id, weight_e=0.7))
+                    results["progress"][goal_id] = {"new_findings": len(web_res["items"])}
+                    results["pursued"] += 1
+
+        return results
+
+    async def _evaluate_autonomous_effectiveness(self) -> Dict[str, Any]:
+        """Auto-avaliação: mede eficácia das ações recentes."""
+        recent = self._autonomous_activity_log[-20:] if self._autonomous_activity_log else []
+        if not recent:
+            return {"evaluated": 0}
+
+        success_count = sum(1 for a in recent if a.get("result") == "success" or any(act.get("result") == "success" for act in a.get("actions", [])))
+        total = len(recent)
+
+        # Ajusta threshold de prioridade baseado no sucesso
+        if total > 5:
+            success_rate = success_count / total
+            if success_rate < 0.3:
+                # Muito falho -> aumenta threshold (mais conservador)
+                self.params.autonomous_min_priority_threshold = min(0.8, self.params.autonomous_min_priority_threshold + 0.05)
+            elif success_rate > 0.7:
+                # Sucesso alto -> diminui threshold (mais proativo)
+                self.params.autonomous_min_priority_threshold = max(0.3, self.params.autonomous_min_priority_threshold - 0.03)
+
+        return {"evaluated": total, "success_rate": success_count / max(1, total), "adjusted_threshold": self.params.autonomous_min_priority_threshold}
+
+    async def _autonomous_cycle(self) -> None:
+        """Ciclo completo de raciocínio autônomo avançado."""
+        if self.governance.kill_switch_active:
+            return
+
+        cycle_start = time.time()
+        all_results = {"cycle_duration_ms": 0, "actions": [], "created_neurons": [], "goal_progress": {}, "replay": {}, "evaluation": {}}
+
+        try:
+            # 1. Persegue metas ativas do usuário
+            goal_results = await self._pursue_active_goals()
+            all_results["goal_progress"] = goal_results.get("progress", {})
+
+            # 2. Constrói fila de active learning
+            all_neurons = await self.store.list_neurons(include_invalidated=False)
+            all_synapses = await self.store.list_synapses()
+            al_queue = self.lifelong.build_active_learning_queue(all_neurons, all_synapses, limit=15)
+
+            if al_queue:
+                candidates = [item for item in al_queue if item.get("priority", 0) >= self.params.autonomous_min_priority_threshold]
+
+                # 3. Recall de contexto global para este ciclo
+                global_context = await self.autonomous_recall(" ".join([c.get("suggested_query", "") for c in candidates[:5]]), k=20)
+
+                # 4. Executa ações planejadas para cada candidato
+                actions_taken = 0
+                for item in candidates:
+                    if actions_taken >= self.params.autonomous_max_actions_per_cycle:
+                        break
+
+                    try:
+                        result = await self._execute_autonomous_action(item, global_context)
+                        actions_taken += 1
+
+                        all_results["actions"].extend(result.get("actions", []))
+                        all_results["created_neurons"].extend(result.get("created_neurons", []))
+
+                        activity = {
+                            "timestamp": time.time(),
+                            "cycle_action": actions_taken,
+                            "trigger_neuron": item.get("neuron_id"),
+                            "trigger_priority": item.get("priority"),
+                            "actions": result.get("actions", []),
+                            "created_neurons": result.get("created_neurons", []),
+                        }
+                        self._autonomous_activity_log.append(activity)
+                        if len(self._autonomous_activity_log) > 1000:
+                            self._autonomous_activity_log = self._autonomous_activity_log[-1000:]
+
+                        self.audit_log.append("autonomous_action", activity)
+
+                    except Exception as e:
+                        self.audit_log.append("autonomous_action_error", {"neuron_id": item.get("neuron_id"), "error": str(e)})
+
+            # 5. Replay episódico periódico
+            replay_result = await self._replay_episodic_memory()
+            all_results["replay"] = replay_result
+
+            # 6. Auto-avaliação de eficácia
+            eval_result = await self._evaluate_autonomous_effectiveness()
+            all_results["evaluation"] = eval_result
+
+        except Exception as e:
+            self.audit_log.append("autonomous_cycle_error", {"error": str(e)})
+
+        all_results["cycle_duration_ms"] = round((time.time() - cycle_start) * 1000, 2)
+
+        # Log de ciclo completo
+        if all_results["actions"] or all_results["created_neurons"]:
+            self.audit_log.append("autonomous_cycle_complete", all_results)
+
+    async def _autonomous_reasoning_loop(self) -> None:
+        """Loop contínuo de raciocínio autônomo."""
+        try:
+            while self._autonomous_running and not self.governance.kill_switch_active:
+                if self.params.autonomous_enabled:
+                    await self._autonomous_cycle()
+                await asyncio.sleep(self.params.autonomous_cycle_interval)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            self.audit_log.append("autonomous_loop_error", {"error": str(e)})
+
+    async def add_autonomous_goal(self, goal: str, priority: float = 0.7) -> str:
+        """Adiciona meta autônoma (chamado via API /goal)."""
+        neuron = await self.store_autonomous_finding(
+            content=f"Objetivo autônomo: {goal}",
+            source="user_goal",
+            confidence=priority,
+            epistemic_type=EpistemicType.PREFERENCIA,
+        )
+        goal_id = f"goal_{len(self._autonomous_goals)}"
+        self._autonomous_goals.append({
+            "id": goal_id,
+            "goal": goal,
+            "priority": priority,
+            "created_at": time.time(),
+            "neuron_id": neuron.id,
+        })
+        return goal_id
+
+    def start_autonomous_loop(self) -> bool:
+        if self._autonomous_running:
+            return False
+        if not self.params.autonomous_enabled:
+            return False
+        self._autonomous_running = True
+        self._autonomous_task = asyncio.create_task(self._autonomous_reasoning_loop())
+        self.audit_log.append("autonomous_loop_started", {"interval": self.params.autonomous_cycle_interval})
+        return True
+
+    def stop_autonomous_loop(self) -> bool:
+        if not self._autonomous_running:
+            return False
+        self._autonomous_running = False
+        if self._autonomous_task:
+            self._autonomous_task.cancel()
+            self._autonomous_task = None
+        self.audit_log.append("autonomous_loop_stopped", {})
+        return True
+
+    def get_autonomous_status(self) -> Dict[str, Any]:
+        return {
+            "running": self._autonomous_running,
+            "enabled": self.params.autonomous_enabled,
+            "cycle_interval": self.params.autonomous_cycle_interval,
+            "max_actions_per_cycle": self.params.autonomous_max_actions_per_cycle,
+            "min_priority_threshold": self.params.autonomous_min_priority_threshold,
+            "web_search_auto_approve": self.params.autonomous_web_search_auto_approve,
+            "active_goals": len(self._autonomous_goals),
+            "recent_activity_count": len(self._autonomous_activity_log),
+            "last_activity": self._autonomous_activity_log[-1] if self._autonomous_activity_log else None,
+            "goals": self._autonomous_goals,
+        }
+
+    def get_autonomous_activity(self, limit: int = 50) -> List[Dict[str, Any]]:
+        return self._autonomous_activity_log[-limit:]
 
     async def _compute_context_window(
         self,

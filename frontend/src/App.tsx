@@ -4,6 +4,7 @@ import { PersonalityStateBar } from './components/PersonalityStateBar';
 import { CognitiveRadar } from './components/CognitiveRadar';
 import { PreCallBanner } from './components/PreCallBanner';
 import { WebSearchPanel } from './components/WebSearchPanel';
+import { AutonomyPanel } from './components/AutonomyPanel';
 import { jardaApi } from './api';
 import type { AllostaticState, GovernanceStatus, ChatResponse, AgentRole } from './types';
 
@@ -90,6 +91,7 @@ function App() {
               status={status}
               onSearchComplete={(results) => console.log('Search completed:', results)}
             />
+            <AutonomyPanel status={status} />
           </div>
         </main>
       </div>
