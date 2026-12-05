@@ -240,3 +240,71 @@ async def get_lab_results():
     if _LAST_SUITE_RESULT is None:
         _LAST_SUITE_RESULT = await run_full_verification_suite()
     return _LAST_SUITE_RESULT
+
+
+# Phase 2: Personality & Interest endpoints
+@router.get("/api/lab/personality")
+async def get_personality_state(request: Request):
+    orch = request.app.state.orchestrator
+    return orch.get_emotional_state()
+
+
+@router.get("/api/lab/interests")
+async def get_interests(request: Request):
+    orch = request.app.state.orchestrator
+    return orch.get_interest_profile()
+
+
+# Phase 3: Learning visualization endpoint
+@router.get("/api/lab/learning-graph")
+async def get_learning_graph(request: Request):
+    orch = request.app.state.orchestrator
+    neurons = await orch.store.list_neurons(include_invalidated=False)
+    synapses = await orch.store.list_synapses()
+    
+    # Build graph data for visualization
+    nodes = []
+    for n in neurons:
+        nodes.append({
+            "id": n.id,
+            "label": n.content[:50],
+            "type": n.epistemic_type.value,
+            "confidence": n.confidence,
+            "weight": n.weight,
+            "activation": n.activation,
+        })
+    
+    edges = []
+    for s in synapses:
+        edges.append({
+            "source": s.source_id,
+            "target": s.target_id,
+            "weight": s.weight_e,
+        })
+    
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "stats": {
+            "total_neurons": len(nodes),
+            "total_synapses": len(edges),
+            "avg_weight": sum(s.weight_e for s in synapses) / len(synapses) if synapses else 0,
+        }
+    }
+
+
+# Phase 3: Trigger learning propagation manually
+@router.post("/api/lab/trigger-learning")
+async def trigger_learning(request: Request):
+    orch = request.app.state.orchestrator
+    data = await request.json()
+    source_id = data.get("source_id")
+    target_ids = data.get("target_ids", [])
+    utility = data.get("utility", 0.0)
+    feedback = data.get("feedback", "")
+    
+    if not source_id:
+        return {"error": "source_id required"}
+    
+    await orch._propagate_learning(source_id, target_ids, feedback, utility)
+    return {"ok": True, "source": source_id, "targets": target_ids, "utility": utility}

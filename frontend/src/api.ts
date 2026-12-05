@@ -116,6 +116,74 @@ export const jardaApi = {
   runLabSuite: () => apiJson<Record<string, unknown>>('/api/lab/run-suite', { method: 'POST' }),
   getLabResults: () => apiJson<Record<string, unknown>>('/api/lab/results'),
 
+  // Phase 1: Fatigue history
+  getFatigueHistory: (limit: number = 50) => apiJson<{
+    history: Array<{
+      timestamp: number;
+      fatigue: number;
+      omega: number;
+      threshold: number;
+      should_call: boolean;
+      turn_id: string;
+    }>;
+    trend: {
+      trend: 'increasing' | 'decreasing' | 'stable';
+      slope: number;
+      current_fatigue: number;
+      avg_fatigue: number;
+    };
+    count: number;
+  }>(`/api/governance/fatigue-history?limit=${limit}`),
+
+  // Phase 2: Personality & Interests
+  getPersonality: () => apiJson<{
+    state: string;
+    interests: {
+      interests: Record<string, number>;
+      curiosity_history: string[];
+      topic_affinity: Record<string, number>;
+    };
+  }>('/api/lab/personality'),
+  
+  getInterests: () => apiJson<{
+    interests: Record<string, number>;
+    curiosity_history: string[];
+    topic_affinity: Record<string, number>;
+  }>('/api/lab/interests'),
+
+  // Phase 3: Learning Graph
+  getLearningGraph: () => apiJson<{
+    neurons: Array<{
+      id: string;
+      type: string;
+      valence: number;
+      activation: number;
+      weight: number;
+      connections: number;
+    }>;
+    synapses: Array<{
+      source: string;
+      target: string;
+      weight: number;
+      type: string;
+      utility: number;
+      updates: number;
+    }>;
+    stats: {
+      total_neurons: number;
+      total_synapses: number;
+      avg_weight: number;
+      max_weight: number;
+      learning_events: number;
+    };
+  }>('/api/lab/learning-graph'),
+
+  triggerLearning: (topic: string, feedback: number, utility: number) => 
+    apiJson<{ ok: boolean }>('/api/lab/trigger-learning', {
+      method: 'POST',
+      body: JSON.stringify({ topic, feedback, utility })
+    }),
+
   // Autonomia
   getAutonomyStatus: () => apiJson<{
     running: boolean;

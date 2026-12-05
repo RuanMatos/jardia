@@ -105,6 +105,17 @@ class JardaOrchestrator:
         self._autonomous_goals: List[Dict[str, Any]] = []
         self._autonomous_goal_progress: Dict[str, Dict[str, Any]] = {}
         self._autonomous_episodic_replay_counter: int = 0
+        
+        # Phase 1: Fatigue history tracking
+        self._fatigue_history: List[Dict[str, Any]] = []
+        self._fatigue_history_max: int = 100
+        
+        # Phase 2: Emotional state & Interest profile
+        self._current_emotional_state: str = "neutro"
+        self._interest_profile: Dict[str, float] = {}  # topic -> weight (0-1)
+        self._curiosity_history: List[str] = []
+        self._topic_affinity: Dict[str, float] = {}
+        self._last_interaction_topics: List[str] = []
 
     async def initialize(self, seed_if_empty: bool = True) -> None:
         await self.store.initialize()
@@ -1132,6 +1143,19 @@ class JardaOrchestrator:
             params=self.params,
             record_if_fired=(not bypass_pre_call and pre_call_resolution is None),
         )
+        
+        # Phase 1: Track fatigue history
+        current_fatigue = self.pre_request.current_fatigue(self.params)
+        self._fatigue_history.append({
+            "timestamp": time.time(),
+            "fatigue": current_fatigue,
+            "omega": pre_eval.omega,
+            "threshold": pre_eval.threshold,
+            "should_call": pre_eval.should_call,
+            "turn_id": turn_id,
+        })
+        if len(self._fatigue_history) > self._fatigue_history_max:
+            self._fatigue_history = self._fatigue_history[-self._fatigue_history_max:]
         if pre_eval.should_call and pre_call_resolution is None and not bypass_pre_call:
             elapsed = (time.perf_counter() - t0) * 1000.0
             self.audit_log.append(
@@ -1429,3 +1453,236 @@ class JardaOrchestrator:
         self.vector_index.persist()
         self.audit_log.append("neuron_added", {"id": neuron.id, "type": epistemic_type.value, "confidence": neuron.confidence})
         return neuron
+
+    # Phase 1: Fatigue history endpoint
+    def get_fatigue_history(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """Retorna histórico de fadiga F(t) para visualização no Radar."""
+        return self._fatigue_history[-limit:]
+
+    def get_fatigue_trend(self) -> Dict[str, Any]:
+        """Calcula tendência da fadiga: 'increasing', 'decreasing', 'stable'."""
+        if len(self._fatigue_history) < 2:
+            return {"trend": "stable", "slope": 0.0}
+        
+        recent = self._fatigue_history[-10:]
+        if len(recent) < 2:
+            return {"trend": "stable", "slope": 0.0}
+        
+        # Simple linear regression slope
+        n = len(recent)
+        x_vals = list(range(n))
+        y_vals = [r["fatigue"] for r in recent]
+        
+        x_mean = sum(x_vals) / n
+        y_mean = sum(y_vals) / n
+        
+        numerator = sum((x - x_mean) * (y - y_mean) for x, y in zip(x_vals, y_vals))
+        denominator = sum((x - x_mean) ** 2 for x in x_vals)
+        
+        slope = numerator / denominator if denominator != 0 else 0.0
+        
+        if slope > 0.01:
+            trend = "increasing"
+        elif slope < -0.01:
+            trend = "decreasing"
+        else:
+            trend = "stable"
+        
+        return {
+            "trend": trend,
+            "slope": round(slope, 4),
+            "current_fatigue": y_vals[-1],
+            "avg_fatigue": round(sum(y_vals) / n, 4)
+        }
+
+    # Phase 2: Emotional state calculation
+    def _calculate_emotional_state(self, hostility: float, fatigue: float, engagement: float, calm: float) -> str:
+        """Calcula estado emocional baseado em H(t), F(t), engajamento e calma."""
+        # ANGRY: H(t) ≥ 0.50 OR ω(t) ≥ 0.88 (critical override)
+        if hostility >= 0.50:
+            return "furioso"
+        
+        # TIRED: F(t) > 0.7
+        if fatigue > 0.7:
+            return "cansado"
+        
+        # ANNOYED: 0.25 ≤ H(t) < 0.50
+        if hostility >= 0.25:
+            return "chateado"
+        
+        # HAPPY: H(t) < 0.25 AND F(t) < 0.3 AND engagement > 0.6
+        if hostility < 0.25 and fatigue < 0.3 and engagement > 0.6:
+            return "feliz"
+        
+        # NEUTRAL: default
+        return "neutro"
+    
+    # Phase 2: Interest profile tracking
+    def _extract_topics(self, text: str) -> List[str]:
+        """Extrai tópicos principais do texto (simplificado)."""
+        # Simple keyword extraction - can be enhanced with NER later
+        tech_keywords = [
+            "python", "javascript", "typescript", "react", "vue", "angular", "node",
+            "api", "rest", "graphql", "database", "sql", "nosql", "mongodb", "postgres",
+            "docker", "kubernetes", "aws", "azure", "gcp", "cloud", "devops",
+            "machine learning", "ml", "ai", "llm", "transformers", "huggingface",
+            "fastapi", "flask", "django", "express", "nextjs", "nuxt",
+            "git", "github", "ci/cd", "pipeline", "test", "testing",
+            "architecture", "microservices", "monolith", "clean code", "design patterns",
+            "async", "await", "concurrency", "threading", "multiprocessing",
+            "vector", "embedding", "hnsw", "faiss", "rag", "retrieval",
+            "ollama", "gemini", "openai", "anthropic", "llama", "qwen"
+        ]
+        
+        topics = []
+        text_lower = text.lower()
+        for kw in tech_keywords:
+            if kw in text_lower:
+                topics.append(kw)
+        
+        # Also extract capitalized words (potential proper nouns/technologies)
+        import re
+        caps = re.findall(r'\b[A-Z][a-zA-Z]+(?:\.[a-zA-Z]+)*\b', text)
+        for cap in caps[:5]:  # Limit to 5
+            if len(cap) > 2:
+                topics.append(cap.lower())
+        
+        return list(set(topics))[:10]  # Max 10 topics
+    
+    def _update_interest_profile(self, topics: List[str], engagement: float, curiosity: float):
+        """Atualiza perfil de interesses baseado nos tópicos da interação."""
+        now = time.time()
+        
+        for topic in topics:
+            # Increment interest weight
+            current = self._interest_profile.get(topic, 0.1)
+            # Boost based on engagement and curiosity
+            boost = 0.05 * (1 + engagement + curiosity)
+            new_weight = min(1.0, current + boost)
+            self._interest_profile[topic] = new_weight
+            self._topic_affinity[topic] = new_weight
+            
+            # Track curiosity
+            if curiosity > 0.6:
+                if topic not in self._curiosity_history:
+                    self._curiosity_history.append(topic)
+                    if len(self._curiosity_history) > 50:
+                        self._curiosity_history = self._curiosity_history[-50:]
+        
+        # Decay old topics not seen in last 10 interactions
+        self._last_interaction_topics = topics
+        for topic in list(self._interest_profile.keys()):
+            if topic not in self._last_interaction_topics:
+                # Slow decay
+                self._interest_profile[topic] *= 0.98
+                if self._interest_profile[topic] < 0.1:
+                    del self._interest_profile[topic]
+        
+        # Keep top 20 interests
+        if len(self._interest_profile) > 20:
+            sorted_interests = sorted(self._interest_profile.items(), key=lambda x: x[1], reverse=True)
+            self._interest_profile = dict(sorted_interests[:20])
+    
+    def get_interest_profile(self) -> Dict[str, Any]:
+        """Retorna perfil de interesses para visualização."""
+        return {
+            "interests": dict(sorted(self._interest_profile.items(), key=lambda x: x[1], reverse=True)),
+            "curiosity_history": self._curiosity_history[-20:],
+            "topic_affinity": self._topic_affinity
+        }
+    
+    def get_emotional_state(self) -> Dict[str, Any]:
+        """Retorna estado emocional atual com detalhes."""
+        return {
+            "state": self._current_emotional_state,
+            "interests": self.get_interest_profile()
+        }
+    
+    # Phase 3: Learning propagation
+    async def _propagate_learning(self, source_neuron_id: str, target_neuron_ids: List[str], feedback: str, utility: float):
+        """Propaga aprendizado para sinapses baseado em feedback positivo/negativo."""
+        if not target_neuron_ids:
+            return
+        
+        source_neuron = await self.store.get_neuron(source_neuron_id)
+        if not source_neuron:
+            return
+        
+        positive_feedback = utility > 0.3
+        negative_feedback = utility < -0.3
+        
+        for target_id in target_neuron_ids[:8]:  # Limit to 8 targets
+            target_neuron = await self.store.get_neuron(target_id)
+            if not target_neuron:
+                continue
+            
+            # Get existing synapse
+            synapses = await self.store.list_synapses()
+            existing = next((s for s in synapses if s.source_id == source_neuron_id and s.target_id == target_id), None)
+            
+            if existing:
+                weight = existing.weight_e
+                if positive_feedback:
+                    # Hebbian strengthening with feedback multiplier
+                    delta = self.params.eta_syn * utility * 0.5
+                    weight = min(self.params.w_max, weight + delta)
+                elif negative_feedback:
+                    # Inhibitory with feedback
+                    delta = self.params.eta_syn * abs(utility) * 0.3
+                    weight = max(self.params.w_min, weight - delta)
+                
+                # Update synapse
+                from jarda.cognitive.models import Synapse
+                updated = Synapse(
+                    source_id=source_neuron_id,
+                    target_id=target_id,
+                    weight_e=round(weight, 4),
+                    updated_at=time.time()
+                )
+                await self.store.upsert_synapse(updated)
+        
+        self.vector_index.persist()
+        self.audit_log.append("learning_propagation", {
+            "source": source_neuron_id,
+            "targets": target_neuron_ids[:8],
+            "utility": utility,
+            "feedback_type": "positive" if positive_feedback else ("negative" if negative_feedback else "neutral")
+        })
+    
+    # Phase 3: Contextual memory evolution - auto-create PREFERENCIA neurons
+    async def _evolve_contextual_memory(self, topics: List[str], engagement: float):
+        """Cria neurônios PREFERENCIA quando tópico aparece 3+ vezes."""
+        topic_counts = {}
+        
+        # Count topic occurrences in recent autonomous findings
+        for topic in topics:
+            topic_counts[topic] = topic_counts.get(topic, 0) + 1
+            
+            # If topic appeared 3+ times with good engagement, create PREFERENCIA
+            if topic_counts[topic] >= 3 and engagement > 0.5:
+                pref_id = f"pref_{topic.replace(' ', '_').replace('.', '_')}"
+                
+                # Check if already exists
+                existing = await self.store.get_neuron(pref_id)
+                if not existing:
+                    neuron = await self.store_autonomous_finding(
+                        content=f"Preferência detectada: interesse recorrente em {topic}",
+                        source="contextual_memory_evolution",
+                        confidence=0.75,
+                        epistemic_type=EpistemicType.PREFERENCIA,
+                    )
+                    # Link to related neurons
+                    related = await self.store.list_neurons(include_invalidated=False)
+                    for n in related:
+                        if topic.lower() in n.content.lower() and n.id != neuron.id:
+                            await self.store.upsert_synapse(Synapse(
+                                source_id=neuron.id,
+                                target_id=n.id,
+                                weight_e=0.6,
+                                updated_at=time.time()
+                            ))
+                    self.audit_log.append("preference_created", {
+                        "topic": topic,
+                        "neuron_id": neuron.id,
+                        "count": topic_counts[topic]
+                    })

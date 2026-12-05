@@ -17,10 +17,12 @@ import { WebSearchPanel } from './components/WebSearchPanel';
 import { AutonomyPanel } from './components/AutonomyPanel';
 import { CognitiveRadar } from './components/CognitiveRadar';
 import { PersonalityStateBar } from './components/PersonalityStateBar';
+import { PersonalityPanel } from './components/PersonalityPanel';
+import { LearningViewer } from './components/LearningViewer';
 import { jardaApi } from './api';
 import type { AllostaticState, GovernanceStatus, NetworkMode } from './types';
 
-type ActiveTab = 'chat' | 'neural_map' | 'web' | 'autonomy' | 'radar';
+type ActiveTab = 'chat' | 'neural_map' | 'web' | 'autonomy' | 'radar' | 'personality' | 'learning';
 
 const MENU_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof MessageSquare }> = [
   { id: 'chat', label: 'Chat', icon: MessageSquare },
@@ -28,6 +30,8 @@ const MENU_ITEMS: Array<{ id: ActiveTab; label: string; icon: typeof MessageSqua
   { id: 'web', label: 'Pesquisa Web', icon: Globe },
   { id: 'autonomy', label: 'Autonomia', icon: Bot },
   { id: 'radar', label: 'Radar & Alostase', icon: Activity },
+  { id: 'personality', label: 'Personalidade', icon: Sparkles },
+  { id: 'learning', label: 'Aprendizado', icon: Cpu },
 ];
 
 export function App() {
@@ -269,6 +273,18 @@ export function App() {
                 onAllostasisChange={setAllostasis}
                 onNetworkModeChange={() => refreshStatus()}
               />
+            </div>
+          )}
+
+          {activeTab === 'personality' && (
+            <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
+              <PersonalityPanel />
+            </div>
+          )}
+
+          {activeTab === 'learning' && (
+            <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-4">
+              <LearningViewer />
             </div>
           )}
         </main>

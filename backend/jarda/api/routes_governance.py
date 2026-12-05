@@ -217,3 +217,16 @@ async def upsert_mcp_connector(req: MCPServerRegisterRequest, request: Request):
 async def discover_mcp_tools(name: str, request: Request):
     orch = request.app.state.orchestrator
     return await orch.mcp_hub.discover_tools(name)
+
+
+# Phase 1: Fatigue history endpoint
+@router.get("/api/governance/fatigue-history")
+async def get_fatigue_history(request: Request, limit: int = 50):
+    orch = request.app.state.orchestrator
+    history = orch.get_fatigue_history(limit)
+    trend = orch.get_fatigue_trend()
+    return {
+        "history": history,
+        "trend": trend,
+        "count": len(history)
+    }
