@@ -70,12 +70,40 @@ export const jardaApi = {
       method: 'POST',
       body: JSON.stringify({ active }),
     }),
+  setOllamaModel: (model: string) =>
+    apiJson<{ configured_model: string; ollama: Record<string, unknown> }>('/api/governance/ollama-model', {
+      method: 'POST',
+      body: JSON.stringify({ model }),
+    }),
   consolidate: () => apiJson<Record<string, number>>('/api/governance/consolidate', { method: 'POST' }),
   exportSnapshot: () => apiJson<{ exported: boolean; path: string; neuron_count: number }>('/api/governance/snapshot', { method: 'POST' }),
   decideApproval: (id: string, approved: boolean) =>
-    apiJson<Record<string, unknown>>(`/api/governance/approvals/${id}`, {
+    apiJson<{
+      approval: Record<string, unknown>;
+      execution: {
+        executed?: boolean;
+        ok?: boolean;
+        items?: Array<{ title: string; url: string; untrusted_excerpt: string }>;
+        error?: string;
+        reason?: string;
+      };
+    }>(`/api/governance/approvals/${id}`, {
       method: 'POST',
       body: JSON.stringify({ approved }),
+    }),
+  webSearch: (query: string, max_results = 5, approved_override = false) =>
+    apiJson<{
+      ok: boolean;
+      queued?: boolean;
+      blocked?: boolean;
+      reason?: string;
+      error?: string;
+      items?: Array<{ title: string; url: string; untrusted_excerpt: string }>;
+      warnings?: string[];
+      approval?: { id: string; description: string; payload: Record<string, unknown> };
+    }>('/api/governance/web-search', {
+      method: 'POST',
+      body: JSON.stringify({ query, max_results, approved_override }),
     }),
   upsertMcpConnector: (name: string, spec: Record<string, unknown>) =>
     apiJson<Record<string, unknown>>('/api/mcp/connectors', { method: 'POST', body: JSON.stringify({ name, spec }) }),

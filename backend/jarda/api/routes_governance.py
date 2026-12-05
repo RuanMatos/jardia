@@ -35,6 +35,16 @@ class MCPServerRegisterRequest(BaseModel):
     spec: Dict[str, Any]
 
 
+class WebSearchRequest(BaseModel):
+    query: str
+    max_results: int = 5
+    approved_override: bool = False
+
+
+class OllamaModelRequest(BaseModel):
+    model: str
+
+
 @router.get("/api/governance/status")
 async def get_status(request: Request):
     orch = request.app.state.orchestrator
@@ -166,6 +176,28 @@ async def update_params(new_params: CognitiveParams, request: Request):
     orch.settings.cognitive = new_params
     orch.audit_log.append("cognitive_params_updated", new_params.model_dump())
     return {"ok": True, "params": orch.params.model_dump()}
+
+
+@router.post("/api/governance/web-search")
+async def direct_web_search(req: WebSearchRequest, request: Request):
+    orch = request.app.state.orchestrator
+    return await orch.web_tools.search(
+        query=req.query,
+        max_results=req.max_results,
+        approved_override=req.approved_override,
+    )
+
+
+@router.post("/api/governance/ollama-model")
+async def set_ollama_model(req: OllamaModelRequest, request: Request):
+    model = req.model.strip()
+    if not model:
+        raise HTTPException(status_code=400, detail="Nome do modelo não pode ser vazio.")
+    orch = request.app.state.orchestrator
+    orch.ollama.model = model
+    orch.settings.ollama_model = model
+    orch.audit_log.append("ollama_model_changed", {"model": model})
+    return {"configured_model": model, "ollama": await orch.ollama.health()}
 
 
 @router.get("/api/mcp/connectors")

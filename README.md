@@ -18,7 +18,7 @@ O Jarda combina um motor cognitivo simbólico/associativo com grafo de neurônio
 | **Personalidade** | Big Five, vetor alostático dinâmico, Reavaliação Cognitiva, Anti-Sycophancy, Filtro de Valência Construtiva, Verificador Comportamental |
 | **Governança** | Rede Default-Deny, Kill Switch, Anti-Loop, Isolamento contra Indirect Prompt Injection, Gate de Reversibilidade |
 | **Agentes** | Programador, Pesquisador Web, MCP Client Hub, Orquestrador multi-papel |
-| **Frontend** | Jarda Cognitive Cockpit (React + Vite + Tailwind): Chat + Radar Pré-Requisição, Grafo Sináptico, Personalidade & Alostase, Governança, Laboratório H1–H5 |
+| **Frontend** | Jarda Cognitive Cockpit (React + Vite + Tailwind): Chat + Radar Pré-Requisição, Grafo Sináptico, Personalidade & Alostase, Governança, Autonomia, Laboratório H1–H5 |
 
 ## Estrutura do Projeto
 
@@ -48,10 +48,10 @@ Jarda/
 │       │   └── l3_audit.py
 │       ├── providers/          # Ollama, Gemini, Transformers Steering
 │       ├── runtime/            # Governança, ferramentas, orquestrador, MCP
-│       ├── api/                # Rotas FastAPI (chat, graph, governance, lab)
+│       ├── api/                # Rotas FastAPI (chat, graph, governance, autonomy, lab)
 │       └── mcp_server/         # Servidor MCP jarda-brain + app_ui.html
 ├── frontend/                   # React + Vite + Tailwind (Cockpit)
-└── tests/                      # Testes pytest (9 arquivos)
+└── tests/                      # Testes pytest (10 arquivos)
 ```
 
 ## Requisitos
@@ -112,6 +112,12 @@ npm run dev
 
 ## Execução
 
+### Inicialização Local Completa (Windows — Ollama `qwen2.5-coder:7b` + Backend + Frontend)
+
+```powershell
+.\start_local.ps1
+```
+
 ### Backend FastAPI
 
 ```bash
@@ -160,6 +166,7 @@ Os testes cobrem:
 7. `test_hybrid_router_tools.py` — Roteamento C(t), Kill Switch, reversibilidade
 8. `test_hypotheses_h1_h5.py` — Experimentos quantitativos H1–H5
 9. `test_integration.py` — Integração FastAPI + WebSocket
+10. `test_autonomy.py` — Loop autônomo, rotas `/api/autonomy/*` e governança
 
 ## Arquitetura de Decisão
 
