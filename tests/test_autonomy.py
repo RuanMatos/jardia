@@ -224,3 +224,33 @@ class TestOrchestratorAutonomyLifecycle:
             assert orch.get_autonomous_status()["running"] is False
         finally:
             await orch.close()
+
+    @pytest.mark.asyncio
+    async def test_autonomous_finding_translates_foreign_text_to_pt_br(self, tmp_path: Path):
+        settings = Settings(
+            jarda_data_dir=str(tmp_path / "data"),
+            jarda_network_mode="OFFLINE_STRICT",
+            cognitive=CognitiveParams(autonomous_enabled=False),
+        )
+        orch = JardaOrchestrator(settings, allow_onnx=False)
+        await orch.initialize()
+        try:
+            assert orch._looks_non_portuguese("The quick brown fox is jumping over the fence") is True
+            assert orch._looks_non_portuguese("人工智能记忆系统正在运行") is True
+            assert orch._looks_non_portuguese("A arquitetura cognitiva está funcionando em português") is False
+
+            orch.ollama.generate = AsyncMock(
+                return_value=type(
+                    "GenRes",
+                    (),
+                    {"ok": True, "text": "O sistema de memória em Python usa SQLite."},
+                )()
+            )
+            neuron = await orch.store_autonomous_finding(
+                content="The memory system in Python is using SQLite and vector search.",
+                source="web_search:python",
+            )
+            assert neuron.content == "O sistema de memória em Python usa SQLite."
+            orch.ollama.generate.assert_awaited_once()
+        finally:
+            await orch.close()

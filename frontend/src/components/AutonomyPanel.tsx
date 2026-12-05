@@ -33,15 +33,36 @@ interface AutonomousStatus {
   last_activity: AutonomousActivity | null;
 }
 
+interface AutonomousConnection {
+  source_id?: string;
+  target_id: string;
+  target_type?: string;
+  target_preview?: string;
+  weight_e?: number;
+}
+
+interface AutonomousContextNeuron {
+  id: string;
+  epistemic_type: string;
+  content: string;
+  confidence: number;
+}
+
 interface AutonomousActivity {
   timestamp: number;
   cycle_action: number;
-  action: string;
+  action?: string;
   query?: string;
   neuron_id?: string;
-  result: string;
+  trigger_neuron?: string;
+  trigger_priority?: number;
+  result?: string;
   created_neurons?: string[];
   items_found?: number;
+  thought_summary?: string;
+  thinking_steps?: string[];
+  context_neurons?: AutonomousContextNeuron[];
+  connections?: AutonomousConnection[];
 }
 
 export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
@@ -58,7 +79,7 @@ export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
   async function fetchStatus() {
     try {
       const res = await jardaApi.getAutonomyStatus();
-      setAutoStatus(res);
+      setAutoStatus(res as unknown as AutonomousStatus);
     } catch (e) {
       console.error('Failed to fetch autonomy status:', e);
     }
@@ -67,7 +88,7 @@ export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
   async function fetchActivity() {
     try {
       const res = await jardaApi.getAutonomyActivity(50);
-      setActivity(res.activity || []);
+      setActivity((res.activity || []) as unknown as AutonomousActivity[]);
     } catch (e) {
       console.error('Failed to fetch autonomy activity:', e);
     }
@@ -140,8 +161,22 @@ export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
   }, []);
 
   const formatTime = (ts: number) => {
-    const date = new Date(ts);
+    const ms = ts < 1e12 ? ts * 1000 : ts;
+    const date = new Date(ms);
     return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  };
+
+  const getActionLabel = (action?: string) => {
+    switch (action) {
+      case 'web_search':
+        return 'Busca Web';
+      case 'goal_registered':
+        return 'Meta Registrada';
+      case 'recall':
+        return 'Recall de Contexto';
+      default:
+        return 'Síntese Cognitiva';
+    }
   };
 
   const getActionIcon = (action: string) => {
@@ -288,13 +323,13 @@ export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
             <span className="text-[10px] text-slate-500">({formatTime(autoStatus.last_activity.timestamp)})</span>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            {getActionIcon(autoStatus.last_activity.action)}
+            {getActionIcon(autoStatus.last_activity.action ?? 'synthesize')}
             <span className="text-slate-200">
-              <strong>{autoStatus.last_activity.action === 'web_search' ? 'Busca Web' : 'Síntese Local'}</strong>
+              <strong>{getActionLabel(autoStatus.last_activity.action)}</strong>
               {autoStatus.last_activity.query && ` — "${autoStatus.last_activity.query.slice(0, 50)}..."`}
             </span>
-            <span className={getResultColor(autoStatus.last_activity.result)} font-mono>
-              {autoStatus.last_activity.result}
+            <span className={`${getResultColor(autoStatus.last_activity.result ?? 'success')} font-mono`}>
+              {autoStatus.last_activity.result ?? 'success'}
             </span>
             {autoStatus.last_activity.created_neurons && (
               <span className="text-slate-400 font-mono">
@@ -326,24 +361,30 @@ export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
             </p>
           </div>
         ) : (
-          <div className="space-y-1.5 max-h-80 overflow-y-auto">
+          <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
             {activity.slice().reverse().map((act, idx) => {
               const realIdx = activity.length - 1 - idx;
-              const isExpanded = expandedItems.has(realIdx);
+              const isExpanded = expandedItems.has(realIdx) || idx === 0;
+              const actionName = act.action ?? 'synthesize';
+              const resultLabel = act.result ?? 'success';
+              const triggerId = act.neuron_id ?? act.trigger_neuron;
               return (
                 <div
-                  key={act.timestamp}
-                  className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs space-y-1.5"
+                  key={`${act.timestamp}-${realIdx}`}
+                  className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 text-xs space-y-2"
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      {getActionIcon(act.action)}
-                      <span className="font-medium text-slate-200">
-                        {act.action === 'web_search' ? 'Busca Web' : 'Síntese Local'}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {getActionIcon(actionName)}
+                      <span className="font-medium text-slate-100">{getActionLabel(actionName)}</span>
+                      <span className={`font-mono px-1.5 py-0.5 rounded bg-slate-900 ${getResultColor(resultLabel)}`}>
+                        {resultLabel}
                       </span>
-                      <span className={`font-mono ${getResultColor(act.result)}`}>
-                        {act.result}
-                      </span>
+                      {act.trigger_priority !== undefined && (
+                        <span className="text-[10px] font-mono text-sky-300">
+                          p={Number(act.trigger_priority).toFixed(2)}
+                        </span>
+                      )}
                       <span className="text-slate-500 font-mono">{formatTime(act.timestamp)}</span>
                     </div>
                     <button
@@ -353,40 +394,97 @@ export function AutonomyPanel({ status }: { status: GovernanceStatus | null }) {
                         else next.add(realIdx);
                         return next;
                       })}
-                      className="p-0.5 text-slate-400 hover:text-slate-200"
+                      className="p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
                     >
                       {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                     </button>
                   </div>
 
+                  {act.thought_summary && (
+                    <div className="pl-6 text-slate-200 text-xs leading-relaxed">
+                      {act.thought_summary}
+                    </div>
+                  )}
+
                   {act.query && (
-                    <div className="pl-6 text-slate-300 text-[11px]">
-                      Consulta: <span className="font-mono text-cyan-300">"{act.query.slice(0, 80)}"</span>
+                    <div className="pl-6 text-slate-400 text-[11px]">
+                      Foco: <span className="font-mono text-cyan-300">"{act.query.slice(0, 90)}"</span>
                     </div>
                   )}
 
                   {isExpanded && (
-                    <div className="pl-6 space-y-1 border-l border-slate-700/50 ml-2">
-                      {act.neuron_id && (
-                        <div className="text-[10px] text-slate-400">
-                          Neurônio gatilho: <code className="text-slate-300">{act.neuron_id}</code>
-                        </div>
-                      )}
-                      {act.created_neurons && act.created_neurons.length > 0 && (
-                        <div className="text-[10px] text-emerald-300">
-                          Neurônios criados:
-                          <ul className="ml-2 space-y-0.5">
-                            {act.created_neurons.map((nid, i) => (
-                              <li key={i}><code>{nid}</code></li>
+                    <div className="pl-4 space-y-2.5 border-l-2 border-sky-500/30 ml-2 pt-1">
+                      {act.thinking_steps && act.thinking_steps.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                            Raciocínio do Agente
+                          </div>
+                          <ul className="space-y-0.5 text-[11px] text-slate-300">
+                            {act.thinking_steps.map((step, sIdx) => (
+                              <li key={sIdx}>• {step}</li>
                             ))}
                           </ul>
                         </div>
                       )}
-                      {act.items_found !== undefined && (
-                        <div className="text-[10px] text-slate-400">
-                          Resultados encontrados: {act.items_found}
+
+                      {act.context_neurons && act.context_neurons.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-purple-300">
+                            Memórias Consultadas (A_t)
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {act.context_neurons.map((cn) => (
+                              <span
+                                key={cn.id}
+                                className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700/70 text-[10px] text-slate-300"
+                              >
+                                <span className="text-purple-300 font-mono">{cn.epistemic_type}</span>{' '}
+                                ({cn.confidence.toFixed(2)}): {cn.content}
+                              </span>
+                            ))}
+                          </div>
                         </div>
                       )}
+
+                      {act.connections && act.connections.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                            Conexões no Mapa Neural ({act.connections.length})
+                          </div>
+                          <div className="space-y-1">
+                            {act.connections.map((conn, cIdx) => (
+                              <div
+                                key={cIdx}
+                                className="p-2 rounded-lg bg-slate-900/90 border border-emerald-500/20 text-[11px] space-y-0.5"
+                              >
+                                <div className="flex items-center gap-1.5 font-mono text-[10px] text-emerald-300">
+                                  <span>{conn.source_id ? conn.source_id.slice(0, 10) : 'gatilho'}</span>
+                                  <span>→</span>
+                                  <span>{conn.target_id.slice(0, 10)}</span>
+                                  {conn.target_type && (
+                                    <span className="px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-200">
+                                      {conn.target_type}
+                                    </span>
+                                  )}
+                                  {conn.weight_e !== undefined && (
+                                    <span className="ml-auto text-slate-400">e_ji={conn.weight_e.toFixed(2)}</span>
+                                  )}
+                                </div>
+                                {conn.target_preview && (
+                                  <div className="text-slate-200">{conn.target_preview}</div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {triggerId && (
+                        <div className="text-[10px] text-slate-500">
+                          Neurônio gatilho: <code className="text-slate-400">{triggerId}</code>
+                        </div>
+                      )}
+
                       <div className="flex gap-1.5 pt-1">
                         <button
                           onClick={() => handleFeedback(act.timestamp, 1.0)}

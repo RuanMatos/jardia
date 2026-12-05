@@ -50,6 +50,12 @@ class L2SQLiteStore:
             raise RuntimeError("L2SQLiteStore não inicializado. Chame initialize() primeiro.")
         return self._conn
 
+    async def clear_neural_data(self) -> None:
+        """Remove todos os neurônios, sinapses, linhagem, episódios e feedbacks."""
+        for table in ("neurons", "synapses", "lineage", "episodic_buffer", "feedback_log"):
+            await self.conn.execute(f"DELETE FROM {table}")
+        await self.conn.commit()
+
     async def _create_schema(self) -> None:
         await self.conn.executescript(
             """

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -113,7 +114,8 @@ class JardaOrchestrator:
         embeddings = await self.store.get_all_embeddings()
         self.vector_index.initialize(embeddings if embeddings else None)
 
-        if seed_if_empty:
+        no_seed_marker = self.settings.data_path / ".no_seed"
+        if seed_if_empty and not no_seed_marker.exists():
             existing = await self.store.list_neurons()
             if not existing:
                 await self._seed_starter_graph()
@@ -350,6 +352,48 @@ class JardaOrchestrator:
         self.vector_index.persist()
         return created
 
+    @staticmethod
+    def _looks_non_portuguese(text: str) -> bool:
+        """Detecta se o texto está majoritariamente em outro idioma (inglês, chinês, espanhol, etc.)."""
+        if not text or not text.strip():
+            return False
+        # CJK, Japonês, Coreano, Cirílico, Árabe
+        if re.search(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]", text):
+            return True
+        low = f" {text.lower()} "
+        pt_markers = ("ão", "ões", "ç", "não", "são", "está", "você", "sobre ", "como ", "para ", "que ")
+        en_markers = (" the ", " is ", " are ", " was ", " with ", " from ", " this ", " that ", " how ", " what ", " and ")
+        es_markers = (" el ", " la ", " los ", " las ", " cómo ", " qué ", " pero ", " también ", " según ")
+        pt_hits = sum(1 for m in pt_markers if m in low)
+        foreign_hits = sum(1 for m in en_markers + es_markers if m in low)
+        return foreign_hits >= 2 and foreign_hits > pt_hits
+
+    @staticmethod
+    def _strip_untrusted_tags(text: str) -> str:
+        cleaned = re.sub(r"</?UNTRUSTED_DATA[^>]*>", "", text or "")
+        return " ".join(cleaned.split()).strip()
+
+    async def _ensure_pt_br(self, text: str) -> str:
+        """Traduz descobertas/memórias em outros idiomas para Português do Brasil (pt-BR)."""
+        cleaned = self._strip_untrusted_tags(text)
+        if not cleaned or not self._looks_non_portuguese(cleaned):
+            return cleaned
+        try:
+            res = await self.ollama.generate(
+                system_prompt=(
+                    "Você é um tradutor técnico. Traduza e resuma o texto a seguir fielmente para "
+                    "Português do Brasil (pt-BR). Responda APENAS com o texto em Português do Brasil, "
+                    "sem comentários ou explicações."
+                ),
+                messages=[{"role": "user", "content": cleaned[:1200]}],
+                temperature=0.1,
+            )
+            if res.ok and res.text.strip():
+                return res.text.strip()
+        except Exception:
+            pass
+        return cleaned
+
     async def store_autonomous_finding(
         self,
         content: str,
@@ -357,10 +401,11 @@ class JardaOrchestrator:
         confidence: float = 0.6,
         epistemic_type: EpistemicType = EpistemicType.HIPOTESE,
     ) -> Neuron:
-        """Persiste descoberta do ciclo autônomo como neurônio."""
+        """Persiste descoberta do ciclo autônomo como neurônio (sempre normalizada para pt-BR)."""
+        pt_content = await self._ensure_pt_br(content)
         now = time.time()
         neuron = Neuron(
-            content=content,
+            content=pt_content,
             epistemic_type=epistemic_type,
             confidence=round(max(0.0, min(1.0, confidence)), 4),
             relevance=0.6,
@@ -407,9 +452,13 @@ class JardaOrchestrator:
             epi_type = EpistemicType.HIPOTESE
             conf = 0.55
 
-        # Cria neurônio principal com conteúdo estruturado
+        # Traduz título e trecho para Português do Brasil antes de gravar no Mapa Neural
+        pt_title = await self._ensure_pt_br(title)
+        pt_excerpt = await self._ensure_pt_br(excerpt[:400])
+
+        # Cria neurônio principal com conteúdo estruturado em pt-BR
         neuron = await self.store_autonomous_finding(
-            content=f"[Web:{epi_type.value}] {title}: {excerpt[:300]}",
+            content=f"[Web:{epi_type.value}] {pt_title}: {pt_excerpt[:300]}",
             source=f"web_search:{query}",
             confidence=conf,
             epistemic_type=epi_type,
@@ -687,13 +736,59 @@ class JardaOrchestrator:
                         all_results["actions"].extend(result.get("actions", []))
                         all_results["created_neurons"].extend(result.get("created_neurons", []))
 
+                        created_ids = result.get("created_neurons", [])
+                        actions_list = result.get("actions", [])
+                        primary_action = actions_list[0].get("tool", "synthesize") if actions_list else "recall"
+                        total_items = sum(int(a.get("items_found", 0)) for a in actions_list)
+
+                        connections = []
+                        for cid in created_ids[:8]:
+                            cn = await self.store.get_neuron(cid)
+                            if cn is not None:
+                                connections.append({
+                                    "source_id": item.get("neuron_id"),
+                                    "target_id": cn.id,
+                                    "target_type": cn.epistemic_type.value,
+                                    "target_preview": cn.content[:110],
+                                    "weight_e": 0.65,
+                                })
+
+                        context_neurons = [
+                            {
+                                "id": it.neuron.id,
+                                "epistemic_type": it.neuron.epistemic_type.value,
+                                "content": it.neuron.content[:90],
+                                "confidence": round(it.neuron.confidence, 2),
+                            }
+                            for it in global_context.items[:5]
+                        ]
+
+                        thinking_steps = [
+                            f"Lacuna priorizada ({item.get('epistemic_type', 'HIPOTESE')}, p={float(item.get('priority', 0)):.2f}): {item.get('suggested_query', '')[:90]}",
+                            f"Memórias associadas em A_t: {len(context_neurons)} neurônio(s) recuperado(s)",
+                            f"Ferramentas executadas: {', '.join(a.get('tool', '?') for a in actions_list) or 'nenhuma'}",
+                            f"Conexões criadas no Mapa Neural: {len(connections)} nova(s) sinapse(s)",
+                        ]
+
                         activity = {
                             "timestamp": time.time(),
                             "cycle_action": actions_taken,
+                            "action": primary_action,
+                            "result": "success" if (actions_list or created_ids) else "no_candidates",
+                            "query": item.get("suggested_query", ""),
+                            "neuron_id": item.get("neuron_id"),
                             "trigger_neuron": item.get("neuron_id"),
                             "trigger_priority": item.get("priority"),
-                            "actions": result.get("actions", []),
-                            "created_neurons": result.get("created_neurons", []),
+                            "actions": actions_list,
+                            "created_neurons": created_ids,
+                            "items_found": total_items,
+                            "thought_summary": (
+                                f"Analisei '{item.get('suggested_query', '')[:60]}' usando {len(context_neurons)} "
+                                f"memória(s) de contexto e formei {len(connections)} conexão(ões) no grafo."
+                            ),
+                            "thinking_steps": thinking_steps,
+                            "context_neurons": context_neurons,
+                            "connections": connections,
                         }
                         self._autonomous_activity_log.append(activity)
                         if len(self._autonomous_activity_log) > 1000:
@@ -749,6 +844,33 @@ class JardaOrchestrator:
             "created_at": time.time(),
             "neuron_id": neuron.id,
         })
+        self._autonomous_activity_log.append({
+            "timestamp": time.time(),
+            "cycle_action": 0,
+            "action": "goal_registered",
+            "result": "success",
+            "query": goal,
+            "neuron_id": neuron.id,
+            "trigger_neuron": neuron.id,
+            "trigger_priority": priority,
+            "actions": [{"tool": "goal_registered", "goal_id": goal_id}],
+            "created_neurons": [neuron.id],
+            "thought_summary": f"Novo objetivo registrado no Mapa Neural: '{goal}'. Aguardando próximo ciclo de raciocínio.",
+            "thinking_steps": [
+                f"Objetivo criado como neurônio PREFERENCIA (confiança={priority:.2f})",
+                "Inserido no índice vetorial HNSW para busca e síntese autônoma",
+            ],
+            "context_neurons": [],
+            "connections": [
+                {
+                    "source_id": "user_goal",
+                    "target_id": neuron.id,
+                    "target_type": neuron.epistemic_type.value,
+                    "target_preview": neuron.content[:110],
+                    "weight_e": priority,
+                }
+            ],
+        })
         return goal_id
 
     def start_autonomous_loop(self) -> bool:
@@ -787,6 +909,20 @@ class JardaOrchestrator:
 
     def get_autonomous_activity(self, limit: int = 50) -> List[Dict[str, Any]]:
         return self._autonomous_activity_log[-limit:]
+
+    async def reset_neural_network(self) -> Dict[str, Any]:
+        """Apaga todos os dados da rede neural (L1, L2, índice vetorial e histórico)."""
+        await self.store.clear_neural_data()
+        self.l1_cache.clear()
+        self.vector_index.initialize(None)
+        self._autonomous_goals.clear()
+        self._autonomous_activity_log.clear()
+        self._autonomous_goal_progress.clear()
+        self._session_history.clear()
+        self._turn_neurons.clear()
+        (self.settings.data_path / ".no_seed").write_text("1", encoding="utf-8")
+        self.audit_log.append("neural_network_cleared", {})
+        return {"cleared": True, "neurons": 0, "synapses": 0}
 
     async def _compute_context_window(
         self,

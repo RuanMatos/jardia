@@ -52,6 +52,12 @@ async def get_graph(request: Request):
     }
 
 
+@router.post("/api/graph/reset")
+async def reset_graph(request: Request):
+    orch = request.app.state.orchestrator
+    return await orch.reset_neural_network()
+
+
 @router.post("/api/neurons")
 async def create_neuron(req: AddNeuronRequest, request: Request):
     orch = request.app.state.orchestrator
