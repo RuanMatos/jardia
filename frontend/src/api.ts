@@ -178,10 +178,10 @@ export const jardaApi = {
     };
   }>('/api/lab/learning-graph'),
 
-  triggerLearning: (topic: string, feedback: number, utility: number) => 
+  triggerLearning: (sourceId: string, targetIds: string[], feedback: string, utility: number) => 
     apiJson<{ ok: boolean }>('/api/lab/trigger-learning', {
       method: 'POST',
-      body: JSON.stringify({ topic, feedback, utility })
+      body: JSON.stringify({ source_id: sourceId, target_ids: targetIds, feedback, utility })
     }),
 
   // Autonomia

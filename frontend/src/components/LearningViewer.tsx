@@ -164,7 +164,7 @@ export function LearningViewer() {
           </button>
           
           <button 
-            onClick={() => jardaApi.triggerLearning('manual', 0.8, 0.7)}
+                      onClick={() => jardaApi.triggerLearning('test_neuron', ['target1', 'target2'], 'positive', 0.8)}
             className="px-2 py-1 text-[10px] rounded bg-emerald-950/50 border border-emerald-800/50 text-emerald-300 hover:bg-emerald-950 hover:border-emerald-700 transition-colors"
             title="Disparar aprendizado teste"
           >

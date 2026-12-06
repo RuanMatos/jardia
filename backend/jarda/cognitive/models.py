@@ -67,6 +67,7 @@ class Neuron(BaseModel):
 
     id: str = Field(default_factory=lambda: str(uuid.uuid4())[:12])
     content: str
+    valence: float = 0.0  # r_i - valência emocional [-1, 1]
     epistemic_type: EpistemicType = EpistemicType.HIPOTESE
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)  # ε_i
     relevance: float = Field(default=0.5, ge=0.0, le=1.0)  # r_i
@@ -87,6 +88,9 @@ class Synapse(BaseModel):
     source_id: str  # n_j
     target_id: str  # n_i
     weight_e: float = Field(ge=-1.0, le=1.0)
+    type_e: str = "excitatory"  # "excitatory" | "inhibitory" | "association" | "preference"
+    utility: float = 0.0  # u_t feedback value
+    updates: int = 1  # número de atualizações de aprendizado
     updated_at: float = Field(default_factory=time.time)
 
 

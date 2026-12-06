@@ -62,6 +62,7 @@ class L2SQLiteStore:
             CREATE TABLE IF NOT EXISTS neurons (
                 id TEXT PRIMARY KEY,
                 content TEXT NOT NULL,
+                valence REAL NOT NULL DEFAULT 0.0,
                 epistemic_type TEXT NOT NULL,
                 confidence REAL NOT NULL,
                 relevance REAL NOT NULL,
@@ -84,6 +85,9 @@ class L2SQLiteStore:
                 source_id TEXT NOT NULL,
                 target_id TEXT NOT NULL,
                 weight_e REAL NOT NULL,
+                type_e TEXT NOT NULL DEFAULT 'excitatory',
+                utility REAL NOT NULL DEFAULT 0.0,
+                updates INTEGER NOT NULL DEFAULT 1,
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (source_id, target_id),
                 FOREIGN KEY (source_id) REFERENCES neurons(id) ON DELETE CASCADE,
@@ -138,6 +142,7 @@ class L2SQLiteStore:
         return Neuron(
             id=row["id"],
             content=row["content"],
+            valence=row.get("valence", 0.0),
             epistemic_type=EpistemicType(row["epistemic_type"]),
             confidence=row["confidence"],
             relevance=row["relevance"],
@@ -157,12 +162,13 @@ class L2SQLiteStore:
         await self.conn.execute(
             """
             INSERT INTO neurons (
-                id, content, epistemic_type, confidence, relevance, weight,
+                id, content, valence, epistemic_type, confidence, relevance, weight,
                 activation, decay_rate, last_activated_at, status,
                 source_type, source_ref, generator_model, embedding_blob, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 content = excluded.content,
+                valence = excluded.valence,
                 epistemic_type = excluded.epistemic_type,
                 confidence = excluded.confidence,
                 relevance = excluded.relevance,
@@ -179,6 +185,7 @@ class L2SQLiteStore:
             (
                 neuron.id,
                 neuron.content,
+                neuron.valence,
                 neuron.epistemic_type.value,
                 neuron.confidence,
                 neuron.relevance,
@@ -249,13 +256,24 @@ class L2SQLiteStore:
             return
         await self.conn.execute(
             """
-            INSERT INTO synapses (source_id, target_id, weight_e, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO synapses (source_id, target_id, weight_e, type_e, utility, updates, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(source_id, target_id) DO UPDATE SET
                 weight_e = excluded.weight_e,
+                type_e = excluded.type_e,
+                utility = excluded.utility,
+                updates = excluded.updates,
                 updated_at = excluded.updated_at
             """,
-            (synapse.source_id, synapse.target_id, synapse.weight_e, synapse.updated_at),
+            (
+                synapse.source_id,
+                synapse.target_id,
+                synapse.weight_e,
+                synapse.type_e,
+                synapse.utility,
+                synapse.updates,
+                synapse.updated_at,
+            ),
         )
         await self.conn.commit()
 
@@ -274,6 +292,9 @@ class L2SQLiteStore:
                     source_id=r["source_id"],
                     target_id=r["target_id"],
                     weight_e=r["weight_e"],
+                    type_e=r.get("type_e", "excitatory"),
+                    utility=r.get("utility", 0.0),
+                    updates=r.get("updates", 1),
                     updated_at=r["updated_at"],
                 )
                 for r in rows

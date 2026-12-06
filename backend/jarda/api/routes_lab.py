@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import numpy as np
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from jarda.cognitive.arbitration import DataAuditor, PreRequestEngine
 from jarda.cognitive.math_engine import (
@@ -262,33 +262,40 @@ async def get_learning_graph(request: Request):
     neurons = await orch.store.list_neurons(include_invalidated=False)
     synapses = await orch.store.list_synapses()
     
-    # Build graph data for visualization
-    nodes = []
+    # Build graph data for visualization - matching frontend interface
+    neuron_list = []
     for n in neurons:
-        nodes.append({
+        neuron_list.append({
             "id": n.id,
-            "label": n.content[:50],
             "type": n.epistemic_type.value,
-            "confidence": n.confidence,
-            "weight": n.weight,
+            "valence": getattr(n, 'valence', 0.0),
             "activation": n.activation,
+            "weight": n.weight,
+            "connections": len([s for s in synapses if s.source_id == n.id or s.target_id == n.id]),
         })
     
-    edges = []
+    synapse_list = []
+    learning_events = 0
     for s in synapses:
-        edges.append({
+        synapse_list.append({
             "source": s.source_id,
             "target": s.target_id,
             "weight": s.weight_e,
+            "type": getattr(s, 'type_e', 'excitatory'),
+            "utility": getattr(s, 'utility', 0.0),
+            "updates": getattr(s, 'updates', 1),
         })
+        learning_events += getattr(s, 'updates', 1)
     
     return {
-        "nodes": nodes,
-        "edges": edges,
+        "neurons": neuron_list,
+        "synapses": synapse_list,
         "stats": {
-            "total_neurons": len(nodes),
-            "total_synapses": len(edges),
+            "total_neurons": len(neuron_list),
+            "total_synapses": len(synapse_list),
             "avg_weight": sum(s.weight_e for s in synapses) / len(synapses) if synapses else 0,
+            "max_weight": max((s.weight_e for s in synapses), default=0),
+            "learning_events": learning_events,
         }
     }
 
