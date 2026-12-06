@@ -37,6 +37,7 @@ class L2SQLiteStore:
         await self._conn.execute("PRAGMA mmap_size = 268435456;")
         await self._conn.execute("PRAGMA foreign_keys = ON;")
         await self._create_schema()
+        await self._migrate_schema()
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -136,6 +137,21 @@ class L2SQLiteStore:
             );
             """
         )
+
+    async def _migrate_schema(self) -> None:
+        """Adiciona colunas novas a bancos já existentes com schema antigo."""
+        neuron_cols = {row["name"] for row in await self.conn.execute("PRAGMA table_info(neurons)")}
+        if "valence" not in neuron_cols:
+            await self.conn.execute("ALTER TABLE neurons ADD COLUMN valence REAL NOT NULL DEFAULT 0.0")
+
+        synapse_cols = {row["name"] for row in await self.conn.execute("PRAGMA table_info(synapses)")}
+        for col, ddl in (
+            ("type_e", "ADD COLUMN type_e TEXT NOT NULL DEFAULT 'excitatory'"),
+            ("utility", "ADD COLUMN utility REAL NOT NULL DEFAULT 0.0"),
+            ("updates", "ADD COLUMN updates INTEGER NOT NULL DEFAULT 1"),
+        ):
+            if col not in synapse_cols:
+                await self.conn.execute(f"ALTER TABLE synapses {ddl}")
 
     @staticmethod
     def _row_to_neuron(row: aiosqlite.Row) -> Neuron:
