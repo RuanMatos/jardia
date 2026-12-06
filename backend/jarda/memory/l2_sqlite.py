@@ -140,11 +140,13 @@ class L2SQLiteStore:
 
     async def _migrate_schema(self) -> None:
         """Adiciona colunas novas a bancos já existentes com schema antigo."""
-        neuron_cols = {row["name"] for row in await self.conn.execute("PRAGMA table_info(neurons)")}
+        neuron_cursor = await self.conn.execute("PRAGMA table_info(neurons)")
+        neuron_cols = {row["name"] for row in await neuron_cursor.fetchall()}
         if "valence" not in neuron_cols:
             await self.conn.execute("ALTER TABLE neurons ADD COLUMN valence REAL NOT NULL DEFAULT 0.0")
 
-        synapse_cols = {row["name"] for row in await self.conn.execute("PRAGMA table_info(synapses)")}
+        synapse_cursor = await self.conn.execute("PRAGMA table_info(synapses)")
+        synapse_cols = {row["name"] for row in await synapse_cursor.fetchall()}
         for col, ddl in (
             ("type_e", "ADD COLUMN type_e TEXT NOT NULL DEFAULT 'excitatory'"),
             ("utility", "ADD COLUMN utility REAL NOT NULL DEFAULT 0.0"),
