@@ -1,4 +1,8 @@
-"""Camada L2: SQLite em modo WAL + mmap + índices B-Tree para Neurônios, Sinapses e Proveniência."""
+"""Camada L2: SQLite em modo WAL + mmap + índices B-Tree para Neurônios, Sinapses e Proveniência.
+
+Inclui sistema de migrations versionadas (tabela ``schema_migrations``) para que
+o schema evolua de forma determinística sem quebrar bancos existentes.
+"""
 
 from __future__ import annotations
 
@@ -20,9 +24,134 @@ from jarda.cognitive.models import (
     Synapse,
 )
 
+# Versão atual do schema. Incrementar sempre que houver mudança de estrutura.
+SCHEMA_VERSION = 4
+
+# Cada migration recebe a conexão e aplica alterações incrementais.
+MIGRATIONS: List[Tuple[int, str, str]] = [
+    # (versao, descricao, sql)
+    (
+        1,
+        "schema_inicial",
+        """
+        CREATE TABLE IF NOT EXISTS neurons (
+            id TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            valence REAL NOT NULL DEFAULT 0.0,
+            epistemic_type TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            relevance REAL NOT NULL,
+            weight REAL NOT NULL,
+            activation REAL NOT NULL,
+            decay_rate REAL NOT NULL,
+            last_activated_at REAL NOT NULL,
+            status TEXT NOT NULL,
+            source_type TEXT NOT NULL,
+            source_ref TEXT NOT NULL,
+            generator_model TEXT NOT NULL,
+            embedding_blob BLOB,
+            created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_neurons_status ON neurons(status);
+        CREATE INDEX IF NOT EXISTS idx_neurons_type ON neurons(epistemic_type);
+        CREATE INDEX IF NOT EXISTS idx_neurons_weight ON neurons(weight DESC);
+
+        CREATE TABLE IF NOT EXISTS synapses (
+            source_id TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            weight_e REAL NOT NULL,
+            type_e TEXT NOT NULL DEFAULT 'excitatory',
+            utility REAL NOT NULL DEFAULT 0.0,
+            updates INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (source_id, target_id),
+            FOREIGN KEY (source_id) REFERENCES neurons(id) ON DELETE CASCADE,
+            FOREIGN KEY (target_id) REFERENCES neurons(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_synapses_target ON synapses(target_id);
+
+        CREATE TABLE IF NOT EXISTS lineage (
+            child_id TEXT NOT NULL,
+            parent_id TEXT NOT NULL,
+            derivation_rule TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            PRIMARY KEY (child_id, parent_id),
+            FOREIGN KEY (child_id) REFERENCES neurons(id) ON DELETE CASCADE,
+            FOREIGN KEY (parent_id) REFERENCES neurons(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_lineage_parent ON lineage(parent_id);
+
+        CREATE TABLE IF NOT EXISTS episodic_buffer (
+            id TEXT PRIMARY KEY,
+            content TEXT NOT NULL,
+            role TEXT NOT NULL,
+            hostility_score REAL NOT NULL,
+            surprise_s REAL NOT NULL,
+            urgency_u REAL NOT NULL,
+            impact_i REAL NOT NULL,
+            noise_r REAL NOT NULL,
+            consolidated INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_episodic_pending ON episodic_buffer(consolidated, created_at);
+
+        CREATE TABLE IF NOT EXISTS feedback_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            turn_id TEXT,
+            neuron_ids_json TEXT NOT NULL,
+            utility_u REAL NOT NULL,
+            note TEXT,
+            created_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS network_acl (
+            domain TEXT PRIMARY KEY,
+            policy TEXT NOT NULL CHECK (policy IN ('ALLOW', 'BLOCK')),
+            updated_at REAL NOT NULL
+        );
+        """,
+    ),
+    (
+        2,
+        "tabela_schema_migrations",
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            description TEXT NOT NULL,
+            applied_at REAL NOT NULL
+        );
+        """,
+    ),
+    (
+        3,
+        "coluna_valence_neurons_e_campos_synapses",
+        """
+        ALTER TABLE neurons ADD COLUMN valence REAL NOT NULL DEFAULT 0.0;
+        ALTER TABLE synapses ADD COLUMN type_e TEXT NOT NULL DEFAULT 'excitatory';
+        ALTER TABLE synapses ADD COLUMN utility REAL NOT NULL DEFAULT 0.0;
+        ALTER TABLE synapses ADD COLUMN updates INTEGER NOT NULL DEFAULT 1;
+        """,
+    ),
+    (
+        4,
+        "garantir_tabela_schema_migrations_se_faltando",
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            description TEXT NOT NULL,
+            applied_at REAL NOT NULL
+        );
+        """,
+    ),
+]
+
 
 class L2SQLiteStore:
-    """Persistência relacional ACID para o grafo Visão + Data + Neurônio Digital."""
+    """Persistência relacional ACID para o grafo Visão + Data + Neurônio Digital.
+
+    Usa migrations versionadas para que o schema evolua sem quebrar bancos
+    já existentes (nenhuma preocupação manual com ALTER TABLE).
+    """
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -36,7 +165,7 @@ class L2SQLiteStore:
         await self._conn.execute("PRAGMA synchronous = NORMAL;")
         await self._conn.execute("PRAGMA mmap_size = 268435456;")
         await self._conn.execute("PRAGMA foreign_keys = ON;")
-        await self._create_schema()
+        await self._run_migrations()
         await self._conn.commit()
 
     async def close(self) -> None:
@@ -50,95 +179,42 @@ class L2SQLiteStore:
             raise RuntimeError("L2SQLiteStore não inicializado. Chame initialize() primeiro.")
         return self._conn
 
+    async def _run_migrations(self) -> None:
+        """Aplica migrations pendentes de forma idempotente e ordenada."""
+        # Garante que a tabela de controle exista (migracao 2 / 4)
+        await self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                description TEXT NOT NULL,
+                applied_at REAL NOT NULL
+            );
+            """
+        )
+        applied = {
+            row["version"]
+            for row in await (await self.conn.execute("SELECT version FROM schema_migrations")).fetchall()
+        }
+
+        for version, description, sql in MIGRATIONS:
+            if version in applied:
+                continue
+            statements = [s.strip() for s in sql.split(";") if s.strip()]
+            for stmt in statements:
+                await self.conn.execute(stmt)
+            await self.conn.execute(
+                "INSERT INTO schema_migrations (version, description, applied_at) VALUES (?, ?, ?)",
+                (version, description, time.time()),
+            )
+            applied.add(version)
+
     async def clear_neural_data(self) -> None:
         """Remove todos os neurônios, sinapses, linhagem, episódios e feedbacks."""
         for table in ("neurons", "synapses", "lineage", "episodic_buffer", "feedback_log"):
             await self.conn.execute(f"DELETE FROM {table}")
         await self.conn.commit()
 
-    async def _create_schema(self) -> None:
-        await self.conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS neurons (
-                id TEXT PRIMARY KEY,
-                content TEXT NOT NULL,
-                valence REAL NOT NULL DEFAULT 0.0,
-                epistemic_type TEXT NOT NULL,
-                confidence REAL NOT NULL,
-                relevance REAL NOT NULL,
-                weight REAL NOT NULL,
-                activation REAL NOT NULL,
-                decay_rate REAL NOT NULL,
-                last_activated_at REAL NOT NULL,
-                status TEXT NOT NULL,
-                source_type TEXT NOT NULL,
-                source_ref TEXT NOT NULL,
-                generator_model TEXT NOT NULL,
-                embedding_blob BLOB,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_neurons_status ON neurons(status);
-            CREATE INDEX IF NOT EXISTS idx_neurons_type ON neurons(epistemic_type);
-            CREATE INDEX IF NOT EXISTS idx_neurons_weight ON neurons(weight DESC);
-
-            CREATE TABLE IF NOT EXISTS synapses (
-                source_id TEXT NOT NULL,
-                target_id TEXT NOT NULL,
-                weight_e REAL NOT NULL,
-                type_e TEXT NOT NULL DEFAULT 'excitatory',
-                utility REAL NOT NULL DEFAULT 0.0,
-                updates INTEGER NOT NULL DEFAULT 1,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY (source_id, target_id),
-                FOREIGN KEY (source_id) REFERENCES neurons(id) ON DELETE CASCADE,
-                FOREIGN KEY (target_id) REFERENCES neurons(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_synapses_target ON synapses(target_id);
-
-            CREATE TABLE IF NOT EXISTS lineage (
-                child_id TEXT NOT NULL,
-                parent_id TEXT NOT NULL,
-                derivation_rule TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                PRIMARY KEY (child_id, parent_id),
-                FOREIGN KEY (child_id) REFERENCES neurons(id) ON DELETE CASCADE,
-                FOREIGN KEY (parent_id) REFERENCES neurons(id) ON DELETE CASCADE
-            );
-            CREATE INDEX IF NOT EXISTS idx_lineage_parent ON lineage(parent_id);
-
-            CREATE TABLE IF NOT EXISTS episodic_buffer (
-                id TEXT PRIMARY KEY,
-                content TEXT NOT NULL,
-                role TEXT NOT NULL,
-                hostility_score REAL NOT NULL,
-                surprise_s REAL NOT NULL,
-                urgency_u REAL NOT NULL,
-                impact_i REAL NOT NULL,
-                noise_r REAL NOT NULL,
-                consolidated INTEGER NOT NULL DEFAULT 0,
-                created_at REAL NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_episodic_pending ON episodic_buffer(consolidated, created_at);
-
-            CREATE TABLE IF NOT EXISTS feedback_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                turn_id TEXT,
-                neuron_ids_json TEXT NOT NULL,
-                utility_u REAL NOT NULL,
-                note TEXT,
-                created_at REAL NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS network_acl (
-                domain TEXT PRIMARY KEY,
-                policy TEXT NOT NULL CHECK (policy IN ('ALLOW', 'BLOCK')),
-                updated_at REAL NOT NULL
-            );
-            """
-        )
-
-    @staticmethod
-    def _row_to_neuron(row: aiosqlite.Row) -> Neuron:
+    async def _row_to_neuron(self, row: aiosqlite.Row) -> Neuron:
         return Neuron(
             id=row["id"],
             content=row["content"],
